@@ -72,6 +72,10 @@ public final class AtbSpoofPipeline {
   public static boolean isReplaying() { return replaying; }
   public static void reset() { pending = null; replaying = false; }
 
+  public static boolean needsOrientation(BlockState state) {
+    return classify(state) != OrientationProfile.NONE;
+  }
+
   public static void syncSlot(MinecraftClient client) {
     if (client != null && client.interactionManager instanceof SlotSyncAccessor acc) {
       acc.smartatb$syncSelectedSlot();
