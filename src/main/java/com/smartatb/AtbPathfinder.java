@@ -14,16 +14,25 @@ public final class AtbPathfinder {
   public List<BlockPos> findPathToPlace(ClientWorld world, BlockPos start, BlockPos target, int buildLayerY) {
     boolean startOnTop = start.getY() >= buildLayerY + 1;
     if (startOnTop) {
-      List<BlockPos> onTop = search(world, start, target, buildLayerY + 1, buildLayerY);
+      List<BlockPos> onTop = search(world, start, target, buildLayerY + 1, buildLayerY, false, 2400);
       if (!onTop.isEmpty()) return onTop;
     }
-    return search(world, start, target, Math.min(start.getY(), buildLayerY), buildLayerY);
+
+    int flexMinY = Math.min(start.getY(), buildLayerY) - 2;
+    List<BlockPos> full = search(world, start, target, flexMinY, buildLayerY, false, 6000);
+    if (!full.isEmpty()) return full;
+
+    return search(world, start, target, flexMinY, buildLayerY, true, 4500);
   }
 
-  private List<BlockPos> search(ClientWorld world, BlockPos start, BlockPos target, int minAllowedY, int buildLayerY) {
+  private List<BlockPos> search(
+    ClientWorld world, BlockPos start, BlockPos target,
+    int minAllowedY, int buildLayerY, boolean allowPartial, int maxSteps
+  ) {
     PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::f));
     Map<BlockPos, Double> bestG = new HashMap<>();
-    Node startNode = new Node(start, 0.0, Math.sqrt(start.getSquaredDistance(target)), null);
+    double startDist = Math.sqrt(start.getSquaredDistance(target));
+    Node startNode = new Node(start, 0.0, startDist * 1.15, null);
     open.add(startNode);
     bestG.put(start, 0.0);
 
@@ -31,61 +40,69 @@ public final class AtbPathfinder {
     double closestD2 = start.getSquaredDistance(target);
 
     int steps = 0;
-    while (!open.isEmpty() && steps++ < 2200) {
+    while (!open.isEmpty() && steps++ < maxSteps) {
       Node cur = open.poll();
-      double d2 = cur.pos.getSquaredDistance(target);
+      if (cur.g > bestG.getOrDefault(cur.pos, Double.MAX_VALUE) + 1e-6) continue;
 
+      double d2 = cur.pos.getSquaredDistance(target);
       if (cur != startNode && !cur.pos.equals(target) && !cur.pos.up().equals(target)) {
         if (d2 < closestD2) { closestD2 = d2; closest = cur; }
-        if (d2 >= 1.0 && d2 <= 9.5 && Math.abs(cur.pos.getY() - target.getY()) <= 2) {
+        int dy = cur.pos.getY() - target.getY();
+        if (d2 >= 1.0 && d2 <= 10.5 && dy >= -1 && dy <= 2) {
           return smoothPath(world, rebuild(cur));
         }
       }
 
       for (BlockPos nxt : neighbors(world, cur.pos, minAllowedY)) {
         if (nxt.equals(target) || nxt.up().equals(target)) continue;
-        double cost = Math.sqrt(cur.pos.getSquaredDistance(nxt));
-        if (nxt.getY() < buildLayerY + 1) cost += 4.5;
-        if (isSlipperyIce(world, nxt.down())) cost += 1.2;
+        double stepCost = Math.sqrt(cur.pos.getSquaredDistance(nxt));
+        if (nxt.getY() < buildLayerY + 1) stepCost += 0.9;
+        if (nxt.getY() > cur.pos.getY()) stepCost += 0.45;
+        if (isWater(world, nxt)) stepCost += 1.6;
+        if (isSlipperyIce(world, nxt.down())) stepCost += 0.8;
 
-        double ng = cur.g + cost;
+        double ng = cur.g + stepCost;
         if (ng < bestG.getOrDefault(nxt, Double.MAX_VALUE)) {
           bestG.put(nxt, ng);
-          open.add(new Node(nxt, ng, ng + Math.sqrt(nxt.getSquaredDistance(target)), cur));
+          double h = Math.sqrt(nxt.getSquaredDistance(target)) * 1.15;
+          open.add(new Node(nxt, ng, ng + h, cur));
         }
       }
     }
-    return closest != startNode ? smoothPath(world, rebuild(closest)) : List.of();
+
+    if (allowPartial && closest != startNode) {
+      double endDist = Math.sqrt(closestD2);
+      if (endDist + 2.2 < startDist) {
+        return smoothPath(world, rebuild(closest));
+      }
+    }
+    return List.of();
   }
 
   public List<BlockPos> findPathToTopOf(ClientWorld world, BlockPos start, BlockPos blockToClimb) {
     BlockPos goal = blockToClimb.up();
-    int minAllowedY = Math.min(start.getY(), blockToClimb.getY());
+    int minAllowedY = Math.min(start.getY(), blockToClimb.getY()) - 1;
     PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::f));
     Map<BlockPos, Double> bestG = new HashMap<>();
-    Node startNode = new Node(start, 0.0, Math.sqrt(start.getSquaredDistance(goal)), null);
+    Node startNode = new Node(start, 0.0, Math.sqrt(start.getSquaredDistance(goal)) * 1.15, null);
     open.add(startNode);
     bestG.put(start, 0.0);
 
-    Node closest = startNode;
-    double closestD2 = start.getSquaredDistance(goal);
-
     int steps = 0;
-    while (!open.isEmpty() && steps++ < 1500) {
+    while (!open.isEmpty() && steps++ < 1800) {
       Node cur = open.poll();
       if (cur.pos.equals(goal)) return smoothPath(world, rebuild(cur));
-      double d2 = cur.pos.getSquaredDistance(goal);
-      if (d2 < closestD2) { closestD2 = d2; closest = cur; }
+      if (cur.g > bestG.getOrDefault(cur.pos, Double.MAX_VALUE) + 1e-6) continue;
 
       for (BlockPos nxt : neighbors(world, cur.pos, minAllowedY)) {
-        double ng = cur.g + Math.sqrt(cur.pos.getSquaredDistance(nxt));
+        double ng = cur.g + Math.sqrt(cur.pos.getSquaredDistance(nxt)) + (isWater(world, nxt) ? 1.5 : 0.0);
         if (ng < bestG.getOrDefault(nxt, Double.MAX_VALUE)) {
           bestG.put(nxt, ng);
-          open.add(new Node(nxt, ng, ng + Math.sqrt(nxt.getSquaredDistance(goal)), cur));
+          open.add(new Node(nxt, ng, ng + Math.sqrt(nxt.getSquaredDistance(goal)) * 1.15, cur));
         }
       }
     }
-    return closest != startNode ? smoothPath(world, rebuild(closest)) : List.of();
+    return List.of();
   }
 
   private List<BlockPos> smoothPath(ClientWorld world, List<BlockPos> raw) {
@@ -108,11 +125,12 @@ public final class AtbPathfinder {
   private boolean hasSafeFlatLine(ClientWorld world, BlockPos a, BlockPos b) {
     if (a.getY() != b.getY()) return false;
     double dx = b.getX() - a.getX(), dz = b.getZ() - a.getZ(), dist = Math.hypot(dx, dz);
+    if (dist < 0.01) return true;
     int samples = Math.max(2, (int) Math.ceil(dist * 3.0));
     for (int s = 1; s < samples; s++) {
       double t = (double) s / samples;
       double x = a.getX() + 0.5 + dx * t, z = a.getZ() + 0.5 + dz * t;
-      double px = -dz / dist * 0.25, pz = dx / dist * 0.25;
+      double px = -dz / dist * 0.28, pz = dx / dist * 0.28;
       if (!canStand(world, BlockPos.ofFloored(x, a.getY(), z))) return false;
       if (!canStand(world, BlockPos.ofFloored(x + px, a.getY(), z + pz))) return false;
       if (!canStand(world, BlockPos.ofFloored(x - px, a.getY(), z - pz))) return false;
@@ -131,14 +149,20 @@ public final class AtbPathfinder {
     int[][] dirs = {{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
     for (int[] d : dirs) {
       int dx = d[0], dz = d[1];
-      if (dx != 0 && dz != 0 && (!canStand(w, p.add(dx, 0, 0)) || !canStand(w, p.add(0, 0, dz)))) continue;
+      if (dx != 0 && dz != 0) {
+        if (!isPassable(w, p.add(dx, 0, 0)) || !isPassable(w, p.add(dx, 1, 0))) continue;
+        if (!isPassable(w, p.add(0, 0, dz)) || !isPassable(w, p.add(0, 1, dz))) continue;
+      }
       BlockPos flat = p.add(dx, 0, dz);
       if (flat.getY() >= minAllowedY && canStand(w, flat)) { list.add(flat); continue; }
       BlockPos up = p.add(dx, 1, dz);
       if (up.getY() >= minAllowedY && isPassable(w, p.up(2)) && canStand(w, up)) { list.add(up); continue; }
-      for (int drop = 1; drop <= 2; drop++) {
+      for (int drop = 1; drop <= 3; drop++) {
         BlockPos dn = p.add(dx, -drop, dz);
-        if (dn.getY() >= minAllowedY && isPassable(w, p.add(dx, 0, dz)) && canStand(w, dn)) { list.add(dn); break; }
+        if (dn.getY() >= minAllowedY && isPassable(w, p.add(dx, 0, dz)) && isPassable(w, p.add(dx, 1, dz)) && canStand(w, dn)) {
+          list.add(dn);
+          break;
+        }
       }
     }
     return list;
@@ -148,6 +172,10 @@ public final class AtbPathfinder {
     if (!hasFloor(w, feet.down()) || !isPassable(w, feet) || !isPassable(w, feet.up())) return false;
     BlockState fl = w.getBlockState(feet.down());
     return !fl.isOf(Blocks.LAVA) && !fl.isOf(Blocks.MAGMA_BLOCK) && !fl.isOf(Blocks.CACTUS) && !fl.isOf(Blocks.CAMPFIRE);
+  }
+
+  private boolean isWater(ClientWorld w, BlockPos p) {
+    return w.getBlockState(p).isOf(Blocks.WATER);
   }
 
   private boolean isSlipperyIce(ClientWorld w, BlockPos p) {
