@@ -22,7 +22,6 @@ import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
@@ -39,11 +38,11 @@ public final class AtbEasyPlace {
   private static BuildEngine activeEngine = null;
 
   private static final double[][] UV_FULL = {
-    {0.50, 0.50}, {0.50, 0.82}, {0.72, 0.74}, {0.28, 0.74},
-    {0.74, 0.50}, {0.26, 0.50}, {0.72, 0.28}, {0.28, 0.28}, {0.50, 0.24}
+    {0.50, 0.50}, {0.50, 0.86}, {0.76, 0.78}, {0.24, 0.78},
+    {0.78, 0.50}, {0.22, 0.50}, {0.76, 0.24}, {0.24, 0.24}, {0.50, 0.22}
   };
-  private static final double[][] UV_TOP = {{0.50, 0.78}, {0.74, 0.80}, {0.26, 0.80}, {0.50, 0.84}};
-  private static final double[][] UV_BOT = {{0.50, 0.24}, {0.74, 0.22}, {0.26, 0.22}, {0.50, 0.18}};
+  private static final double[][] UV_TOP = {{0.50, 0.78}, {0.76, 0.80}, {0.24, 0.80}, {0.50, 0.86}};
+  private static final double[][] UV_BOT = {{0.50, 0.24}, {0.76, 0.22}, {0.24, 0.22}, {0.50, 0.16}};
 
   public record PlacementPlan(
     BlockPos targetPos, BlockPos supportPos, Direction supportFace, Vec3d hitPoint,
@@ -113,7 +112,7 @@ public final class AtbEasyPlace {
     Runnable doneCb = (activeEngine != null)
       ? () -> activeEngine.getEasyPlace().scheduleSwapBack(client, oldSlot)
       : null;
-    AtbSpoofPipeline.enqueue(player, hand, hit, rot, false,
+    AtbSpoofPipeline.enqueue(player, hand, hit, rot, false, true,
       activeEngine != null ? activeEngine.getDelay() : null, doneCb);
     return true;
   }
@@ -135,10 +134,6 @@ public final class AtbEasyPlace {
 
     if (LayerPlanner.needsWaterBucketAction(existing, expected) || LayerPlanner.needsDryBucketAction(existing, expected)) {
       return solveFluidPlacement(world, player, targetPos, existing, expected, maxReach);
-    }
-
-    if (player.getBoundingBox().expand(0.04, 0.0, 0.04).intersects(new Box(targetPos))) {
-      return Optional.empty();
     }
 
     if (expected.contains(Properties.SLAB_TYPE) && expected.get(Properties.SLAB_TYPE) == SlabType.DOUBLE
@@ -163,8 +158,8 @@ public final class AtbEasyPlace {
         && !((face == Direction.DOWN && upper) || (face == Direction.UP && !upper))) continue;
 
       for (double[] uv : uvs) {
-        double u = MathHelper.clamp(uv[0] + rng.nextDouble(-0.02, 0.02), 0.16, 0.84);
-        double v = MathHelper.clamp(uv[1] + rng.nextDouble(-0.02, 0.02), 0.16, 0.84);
+        double u = MathHelper.clamp(uv[0] + rng.nextDouble(-0.02, 0.02), 0.14, 0.86);
+        double v = MathHelper.clamp(uv[1] + rng.nextDouble(-0.02, 0.02), 0.14, 0.88);
         Vec3d pt = LegitRotator.facePoint(sup, face, u, v);
         if (eye.squaredDistanceTo(pt) > maxReach * maxReach) continue;
         if (hitsExactFace(world, player, eye, pt, sup, face, maxReach)) {
@@ -236,8 +231,6 @@ public final class AtbEasyPlace {
       if (Config.get().easyPlaceAutoPullFromInventory) {
         if (invPull != null && invPull.startIfNeeded(client.player, needed, Config.get().buildHotbarSlot)) return false;
         if (!InvHelper.selectFromHotbar(client, needed, delay)) return false;
-        AtbSpoofPipeline.syncSlot(client);
-        return false;
       } else { clearManualLock(); return false; }
     }
 
@@ -256,7 +249,7 @@ public final class AtbEasyPlace {
       if (rot != null && !AtbSpoofPipeline.isCurrentViewRobust(
         client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected, 1.5f
       )) {
-        AtbSpoofPipeline.enqueue(client.player, Hand.MAIN_HAND, hit, rot, false, delay,
+        AtbSpoofPipeline.enqueue(client.player, Hand.MAIN_HAND, hit, rot, false, true, delay,
           () -> scheduleSwapBack(client, oldSlot));
         clearManualLock();
         return true;
@@ -281,7 +274,6 @@ public final class AtbEasyPlace {
     if (savedHotbarSlot == -1 || client.player == null) return;
     if (System.currentTimeMillis() >= swapBackAtMs && delay.canAct(HumanDelay.ActionType.SWITCH_HOTBAR)) {
       InvHelper.setSelectedSlot(client.player.getInventory(), savedHotbarSlot);
-      AtbSpoofPipeline.syncSlot(client);
       delay.markActed(HumanDelay.ActionType.SWITCH_HOTBAR);
       savedHotbarSlot = -1;
     }
