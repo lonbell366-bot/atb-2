@@ -51,7 +51,7 @@ public final class AtbMovement {
     BlockState act = client.world.getBlockState(t.pos());
     boolean isFluid = LayerPlanner.needsWaterBucketAction(act, t.expected())
       || LayerPlanner.needsDryBucketAction(act, t.expected());
-    if (!isFluid && player.getBoundingBox().expand(0.04, 0.0, 0.04).intersects(new Box(t.pos()))) {
+    if (!isFluid && player.getBoundingBox().intersects(new Box(t.pos()))) {
       return false;
     }
     double reach = Math.max(3.6, Config.get().closePlaceReach);
@@ -66,7 +66,10 @@ public final class AtbMovement {
   ) {
     double rayReach = Math.max(4.4, Config.get().maxPlaceReach);
     BlockHitResult hit = rotator.verifyLegitRaycast(c, plan.supportPos(), plan.supportFace(), rayReach);
-    if (hit == null) return false;
+    if (hit == null) {
+      if (!Config.get().allowSpoofFacing) return false;
+      hit = new BlockHitResult(plan.hitPoint(), plan.supportFace(), plan.supportPos(), false);
+    }
 
     if (Config.get().allowSpoofFacing && !plan.isFluidPlace()) {
       AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(
@@ -75,7 +78,7 @@ public final class AtbMovement {
       if (rot != null && !AtbSpoofPipeline.isCurrentViewRobust(
         p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 1.5f
       )) {
-        AtbSpoofPipeline.enqueue(p, Hand.MAIN_HAND, hit, rot, false, delay, null);
+        AtbSpoofPipeline.enqueue(p, Hand.MAIN_HAND, hit, rot, false, true, delay, null);
         return true;
       }
     }
