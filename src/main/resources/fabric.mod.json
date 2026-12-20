@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "smartatb",
+  "version": "${version}",
+  "name": "SmartATB",
+  "description": "Standalone Fabric 1.21.11 AutoBuild + EasyPlace Spoof Pipeline",
+  "authors": ["lonbell366"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.smartatb.SmartAtbClient"
+    ]
+  },
+  "mixins": [
+    "smartatb.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.18.0",
+    "minecraft": "1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
