@@ -2,26 +2,31 @@ package com.smartatb;
 
 import com.smartatb.AtbCore.Config;
 import com.smartatb.AtbCore.HumanDelay;
+import com.smartatb.AtbCore.InvHelper;
 import com.smartatb.AtbCore.LegitRotator;
 import com.smartatb.AtbLitematica.LayerPlanner;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.LeavesBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
 import net.minecraft.registry.Registries;
 import net.minecraft.state.property.Properties;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
 
 import java.util.List;
 
@@ -51,13 +56,54 @@ public final class AtbMovement {
     BlockState act = client.world.getBlockState(t.pos());
     boolean isFluid = LayerPlanner.needsWaterBucketAction(act, t.expected())
       || LayerPlanner.needsDryBucketAction(act, t.expected());
-    if (!isFluid && player.getBoundingBox().intersects(new Box(t.pos()))) {
+    if (!isFluid && !t.needsBreak() && player.getBoundingBox().intersects(new Box(t.pos()))) {
       return false;
     }
     double reach = Math.max(3.6, Config.get().closePlaceReach);
     if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(t.pos())) > reach * reach) return false;
-    if (t.needsBreak()) return true;
+    if (t.needsBreak()) {
+      return findVisibleBreakHit(client, player, t.pos(), reach) != null;
+    }
     return easyPlace.solvePlacement(client.world, player, t.pos(), t.expected(), reach).isPresent();
+  }
+
+  public static BlockHitResult findVisibleBreakHit(MinecraftClient c, ClientPlayerEntity p, BlockPos targetPos, double maxReach) {
+    Vec3d eye = p.getEyePos();
+    Vec3d center = Vec3d.ofCenter(targetPos);
+    if (eye.squaredDistanceTo(center) > maxReach * maxReach) return null;
+    for (Direction f : new Direction[]{Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.DOWN}) {
+      Vec3d pt = LegitRotator.facePoint(targetPos, f, 0.5, 0.5);
+      if (eye.squaredDistanceTo(pt) > maxReach * maxReach) continue;
+      Vec3d end = eye.add(pt.subtract(eye).normalize().multiply(maxReach));
+      BlockHitResult hit = c.world.raycast(new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, p));
+      if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(targetPos)) return hit;
+    }
+    return null;
+  }
+
+  public static void equipBestBreakTool(MinecraftClient c, ClientPlayerEntity p, BlockState state, HumanDelay delay) {
+    boolean wantSilk = requiresSilkTouch(state);
+    boolean isLeaves = state.getBlock() instanceof LeavesBlock;
+    int bestSlot = InvHelper.getSelectedSlot(p.getInventory());
+    float bestScore = scoreTool(p.getMainHandStack(), state, wantSilk, isLeaves);
+
+    for (int i = 0; i < 9; i++) {
+      float sc = scoreTool(p.getInventory().getStack(i), state, wantSilk, isLeaves);
+      if (sc > bestScore) { bestScore = sc; bestSlot = i; }
+    }
+    if (bestSlot != InvHelper.getSelectedSlot(p.getInventory()) && delay.canAct(HumanDelay.ActionType.SWITCH_HOTBAR)) {
+      InvHelper.setSelectedSlot(p.getInventory(), bestSlot);
+      AtbSpoofPipeline.syncSlot(c);
+      delay.markActed(HumanDelay.ActionType.SWITCH_HOTBAR);
+    }
+  }
+
+  private static float scoreTool(ItemStack st, BlockState state, boolean wantSilk, boolean isLeaves) {
+    if (st.isEmpty()) return 0.5f;
+    float spd = st.getMiningSpeedMultiplier(state);
+    if (wantSilk && hasSilkTouch(st)) spd += 100.0f;
+    if (isLeaves && st.isOf(Items.SHEARS)) spd += 100.0f;
+    return spd;
   }
 
   public static boolean executeSmartPlace(
@@ -71,13 +117,13 @@ public final class AtbMovement {
       hit = new BlockHitResult(plan.hitPoint(), plan.supportFace(), plan.supportPos(), false);
     }
 
-    if (Config.get().allowSpoofFacing && !plan.isFluidPlace()) {
-      AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(
-        p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected
-      );
-      if (rot != null && !AtbSpoofPipeline.isCurrentViewRobust(
-        p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 1.5f
-      )) {
+    boolean needsDir = !plan.isFluidPlace() && AtbSpoofPipeline.needsOrientation(expected);
+    if (Config.get().allowSpoofFacing && needsDir) {
+      if (!AtbSpoofPipeline.isCurrentViewRobust(p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 1.5f)) {
+        AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(
+          p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected
+        );
+        if (rot == null) return false;
         AtbSpoofPipeline.enqueue(p, Hand.MAIN_HAND, hit, rot, false, true, delay, null);
         return true;
       }
@@ -101,9 +147,20 @@ public final class AtbMovement {
     return (p.size() > 1 && p.get(0).equals(feet)) ? 1 : 0;
   }
 
-  public static boolean reachedNode(ClientPlayerEntity p, BlockPos node, double xzTol, double yTol) {
-    return Math.hypot(p.getX() - (node.getX() + 0.5), p.getZ() - (node.getZ() + 0.5)) < xzTol
-      && Math.abs(p.getY() - node.getY()) <= yTol;
+  public static int advancePathIndex(ClientPlayerEntity p, List<BlockPos> path, int idx) {
+    while (idx < path.size()) {
+      BlockPos cur = path.get(idx);
+      double dCur = Math.hypot(p.getX() - (cur.getX() + 0.5), p.getZ() - (cur.getZ() + 0.5));
+      double dyCur = Math.abs(p.getY() - cur.getY());
+      if (dCur < 0.58 && dyCur <= 1.0) { idx++; continue; }
+      if (idx + 1 < path.size()) {
+        BlockPos nxt = path.get(idx + 1);
+        double dNxt = Math.hypot(p.getX() - (nxt.getX() + 0.5), p.getZ() - (nxt.getZ() + 0.5));
+        if (nxt.getY() == cur.getY() && dyCur <= 0.6 && dNxt < dCur) { idx++; continue; }
+      }
+      break;
+    }
+    return idx;
   }
 
   public static void followPathNode(MinecraftClient c, List<BlockPos> path, int pathIdx, LegitRotator rotator) {
@@ -118,34 +175,41 @@ public final class AtbMovement {
     if (dist < 0.14) { releaseMoveKeys(c); return; }
 
     float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-    float yawDiff = steerYawSmoothGcd(c, p, desiredYaw, 20.0f);
+    float yawDiff = steerYawSmoothGcd(c, p, desiredYaw, 30.0f);
+    levelPitchWhileWalking(c, p, 14.0f);
 
     releaseSideKeys(c);
-    boolean walkForward = yawDiff < 42.0f;
+    boolean walkForward = yawDiff < 62.0f;
     c.options.forwardKey.setPressed(walkForward);
 
     int playerY = p.getBlockPos().getY();
     boolean goingUp = node.getY() > playerY, goingDown = node.getY() < playerY;
+    boolean nextGoingDown = (pathIdx + 1 < path.size()) && path.get(pathIdx + 1).getY() < playerY;
+    boolean inWater = p.isTouchingWater();
     boolean onIce = isStandingOnIce(c, p);
     long now = System.currentTimeMillis();
 
-    if (jumpHoldTicks > 0) {
+    if (inWater && (goingUp || p.horizontalCollision || p.isSubmergedInWater())) {
+      setSneak(c, false);
+      c.options.jumpKey.setPressed(true);
+      noSneakUntilMs = now + 400L;
+    } else if (jumpHoldTicks > 0) {
       jumpHoldTicks--;
       c.options.jumpKey.setPressed(jumpHoldTicks > 0);
-    } else if (walkForward && p.isOnGround() && ((goingUp && dist <= 1.18) || (p.horizontalCollision && !goingDown))) {
+    } else if (walkForward && p.isOnGround() && ((goingUp && dist <= 1.25) || (p.horizontalCollision && !goingDown))) {
       setSneak(c, false);
       c.options.jumpKey.setPressed(true);
       jumpHoldTicks = 2;
-      noSneakUntilMs = now + 460L;
+      noSneakUntilMs = now + 480L;
     } else {
       c.options.jumpKey.setPressed(false);
     }
 
-    if (!p.isOnGround() || goingUp || goingDown || now < noSneakUntilMs) {
+    if (inWater || !p.isOnGround() || goingUp || goingDown || nextGoingDown || now < noSneakUntilMs) {
       setSneak(c, false);
     } else {
       boolean nearLedge = Config.get().safeWalk && isMovingTowardAnyLedge(c, p, dx / dist, dz / dist);
-      setSneak(c, nearLedge || (onIce && dist < 1.15));
+      setSneak(c, nearLedge || (onIce && dist < 1.1));
     }
   }
 
@@ -159,15 +223,17 @@ public final class AtbMovement {
 
     double dx = (blockPos.getX() + 0.5) - p.getX(), dz = (blockPos.getZ() + 0.5) - p.getZ();
     double dist = Math.hypot(dx, dz);
-    float yawDiff = steerYawSmoothGcd(c, p, (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0), 22.0f);
+    float yawDiff = steerYawSmoothGcd(c, p, (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0), 30.0f);
 
-    boolean walkForward = yawDiff < 40.0f;
+    boolean walkForward = yawDiff < 55.0f;
     c.options.forwardKey.setPressed(walkForward);
 
-    if (jumpHoldTicks > 0) {
+    if (p.isTouchingWater()) {
+      c.options.jumpKey.setPressed(true);
+    } else if (jumpHoldTicks > 0) {
       jumpHoldTicks--;
       c.options.jumpKey.setPressed(jumpHoldTicks > 0);
-    } else if (walkForward && p.isOnGround() && (dist <= 1.18 || p.horizontalCollision)) {
+    } else if (walkForward && p.isOnGround() && (dist <= 1.25 || p.horizontalCollision)) {
       c.options.jumpKey.setPressed(true);
       jumpHoldTicks = 2;
       noSneakUntilMs = System.currentTimeMillis() + 480L;
@@ -185,8 +251,8 @@ public final class AtbMovement {
     c.options.jumpKey.setPressed(false);
     releaseSideKeys(c);
     double dx = (targetPos.getX() + 0.5) - p.getX(), dz = (targetPos.getZ() + 0.5) - p.getZ();
-    float diff = steerYawSmoothGcd(c, p, (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0), 18.0f);
-    c.options.forwardKey.setPressed(diff < 35.0f);
+    float diff = steerYawSmoothGcd(c, p, (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0), 22.0f);
+    c.options.forwardKey.setPressed(diff < 40.0f);
   }
 
   private static float steerYawSmoothGcd(MinecraftClient c, ClientPlayerEntity p, float desiredYaw, float maxStepDeg) {
@@ -194,11 +260,21 @@ public final class AtbMovement {
     if (Math.abs(diff) > 1.2f) {
       double sens = c.options.getMouseSensitivity().getValue();
       double f = sens * 0.6 + 0.2, gcd = Math.max(0.01, f * f * f * 1.2);
-      float step = MathHelper.clamp(diff * 0.45f, -maxStepDeg, maxStepDeg);
+      float step = MathHelper.clamp(diff * 0.60f, -maxStepDeg, maxStepDeg);
       if (Math.abs(step) < gcd) step = (float) (Math.signum(diff) * gcd);
       p.setYaw(p.getYaw() + (float) (Math.round(step / gcd) * gcd));
     }
     return Math.abs(MathHelper.wrapDegrees(desiredYaw - p.getYaw()));
+  }
+
+  private static void levelPitchWhileWalking(MinecraftClient c, ClientPlayerEntity p, float targetPitch) {
+    float diff = targetPitch - p.getPitch();
+    if (Math.abs(diff) > 8.0f) {
+      double sens = c.options.getMouseSensitivity().getValue();
+      double f = sens * 0.6 + 0.2, gcd = Math.max(0.01, f * f * f * 1.2);
+      float step = MathHelper.clamp(diff * 0.25f, -8.0f, 8.0f);
+      p.setPitch(MathHelper.clamp(p.getPitch() + (float) (Math.round(step / gcd) * gcd), -89.0f, 89.0f));
+    }
   }
 
   private static boolean isStandingOnIce(MinecraftClient c, ClientPlayerEntity p) {
@@ -298,10 +374,11 @@ public final class AtbMovement {
       delay.markActed(HumanDelay.ActionType.BREAK_WRONG_BLOCK);
       return true;
     }
-    if (delay.canAct(HumanDelay.ActionType.BREAK_WRONG_BLOCK)) {
-      client.interactionManager.updateBlockBreakingProgress(pos, Direction.UP);
-      player.swingHand(Hand.MAIN_HAND);
-    }
+    equipBestBreakTool(client, player, actual, delay);
+    BlockHitResult hit = findVisibleBreakHit(client, player, pos, Math.max(4.2, Config.get().maxPlaceReach));
+    Direction side = (hit != null) ? hit.getSide() : Direction.UP;
+    client.interactionManager.updateBlockBreakingProgress(pos, side);
+    player.swingHand(Hand.MAIN_HAND);
     return false;
   }
 }
