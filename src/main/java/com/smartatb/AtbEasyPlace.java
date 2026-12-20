@@ -5,13 +5,17 @@ import com.smartatb.AtbCore.HumanDelay;
 import com.smartatb.AtbCore.InvHelper;
 import com.smartatb.AtbCore.LegitRotator;
 import com.smartatb.AtbLitematica.LayerPlanner;
+import com.smartatb.AtbWorld.BuildEngine;
 import net.minecraft.block.*;
 import net.minecraft.block.enums.BlockHalf;
 import net.minecraft.block.enums.SlabType;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.network.ClientPlayerInteractionManager;
 import net.minecraft.client.world.ClientWorld;
+import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.state.property.Properties;
 import net.minecraft.util.Hand;
@@ -22,6 +26,7 @@ import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
+import net.minecraft.world.World;
 
 import java.util.List;
 import java.util.Optional;
@@ -30,6 +35,7 @@ import java.util.concurrent.ThreadLocalRandom;
 public final class AtbEasyPlace {
 
   public static volatile boolean internalPlacing = false;
+  private static BuildEngine activeEngine = null;
 
   private static final double[][] UV_FULL = {
     {0.50, 0.50}, {0.50, 0.86}, {0.76, 0.78}, {0.24, 0.78},
@@ -48,6 +54,77 @@ public final class AtbEasyPlace {
   private boolean manualSneakHeld = false;
   private BlockPos lockedManualPos = null;
   private BlockState lockedManualState = null;
+
+  public static void bindEngine(BuildEngine engine) {
+    activeEngine = engine;
+  }
+
+  public static boolean onBeforeInteractBlock(
+    ClientPlayerInteractionManager im, ClientPlayerEntity player, Hand hand, BlockHitResult hit
+  ) {
+    if (!Config.get().easyPlaceEnabled || player == null || hit == null) return false;
+    MinecraftClient client = MinecraftClient.getInstance();
+    if (client == null || client.world == null || client.getNetworkHandler() == null) return false;
+    if (activeEngine != null && activeEngine.isRunning()) return false;
+    if (AtbSpoofPipeline.isBusy()) return true;
+
+    BlockPos hitPos = hit.getBlockPos();
+    BlockState hitState = client.world.getBlockState(hitPos);
+    BlockPos placePos = hitState.isReplaceable() ? hitPos : hitPos.offset(hit.getSide());
+
+    BlockState expected = lookupSchematicState(placePos);
+    if (expected == null || expected.isAir()) return false;
+
+    Item needed = LayerPlanner.getRequiredItem(expected, client.world.getBlockState(placePos));
+    if (needed == Items.AIR) return false;
+
+    int oldSlot = InvHelper.getSelectedSlot(player.getInventory());
+    if (!player.getStackInHand(hand).isOf(needed)) {
+      if (hand != Hand.MAIN_HAND || !Config.get().easyPlaceAutoPullFromInventory) return false;
+
+      int hotbarIdx = -1;
+      for (int i = 0; i < 9; i++) {
+        if (player.getInventory().getStack(i).isOf(needed)) { hotbarIdx = i; break; }
+      }
+      if (hotbarIdx != -1) {
+        InvHelper.setSelectedSlot(player.getInventory(), hotbarIdx);
+        if (im instanceof AtbSpoofPipeline.SlotSyncAccessor acc) acc.smartatb$syncSelectedSlot();
+      } else if (activeEngine != null && activeEngine.getInvPull().startIfNeeded(player, needed, Config.get().buildHotbarSlot)) {
+        return true;
+      } else {
+        return true;
+      }
+    }
+
+    ItemStack held = player.getStackInHand(hand);
+    if (!(held.getItem() instanceof BlockItem)) return false;
+
+    if (AtbSpoofPipeline.isCurrentViewRobust(player, hand, held, hit, expected, 1.5f)) {
+      if (activeEngine != null) activeEngine.getEasyPlace().scheduleSwapBack(client, oldSlot);
+      return false;
+    }
+
+    if (!Config.get().allowSpoofFacing) return false;
+
+    AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(player, hand, held, hit, expected);
+    if (rot == null) return true;
+
+    Runnable doneCb = (activeEngine != null)
+      ? () -> activeEngine.getEasyPlace().scheduleSwapBack(client, oldSlot)
+      : null;
+    AtbSpoofPipeline.enqueue(player, hand, hit, rot, false, true,
+      activeEngine != null ? activeEngine.getDelay() : null, doneCb);
+    return true;
+  }
+
+  private static BlockState lookupSchematicState(BlockPos pos) {
+    World sw = AtbLitematica.getSchematicWorld();
+    if (sw != null) {
+      BlockState s = sw.getBlockState(pos);
+      if (!s.isAir()) return s;
+    }
+    return (activeEngine != null) ? activeEngine.getPlanner().getExpected(pos) : null;
+  }
 
   public Optional<PlacementPlan> solvePlacement(
     ClientWorld world, ClientPlayerEntity player, BlockPos targetPos, BlockState expected, double maxReach
@@ -125,8 +202,8 @@ public final class AtbEasyPlace {
   }
 
   public boolean hasManualPending() { return lockedManualPos != null && lockedManualState != null; }
-  public BlockPos getLockedManualPos() { return lockedManualPos; }
-  public void queueManualPlace(BlockPos pos, BlockState state) { lockedManualPos = pos; lockedManualState = state; }
+  public void clearManualLock() { lockedManualPos = null; lockedManualState = null; }
+  public void releaseManualSneakIfHeld(MinecraftClient client) { clearManualLock(); if (manualSneakHeld) { AtbMovement.setSneak(client, false); manualSneakHeld = false; } }
 
   public boolean tryAssistManualPlace(
     MinecraftClient client, BlockPos targetPos, BlockState expected, HumanDelay delay, AtbAutoTasks.InvPull invPull
@@ -169,12 +246,12 @@ public final class AtbEasyPlace {
       AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(
         client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected
       );
-      if (rot != null && !AtbSpoofPipeline.isCurrentViewMatch(
-        client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected
+      if (rot != null && !AtbSpoofPipeline.isCurrentViewRobust(
+        client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected, 1.5f
       )) {
-        AtbSpoofPipeline.enqueue(Hand.MAIN_HAND, hit, rot, false, delay);
+        AtbSpoofPipeline.enqueue(client.player, Hand.MAIN_HAND, hit, rot, false, true, delay,
+          () -> scheduleSwapBack(client, oldSlot));
         clearManualLock();
-        scheduleSwapBack(client, oldSlot);
         return true;
       }
     }
@@ -185,15 +262,13 @@ public final class AtbEasyPlace {
     return ok;
   }
 
-  private void scheduleSwapBack(MinecraftClient client, int oldSlot) {
+  public void scheduleSwapBack(MinecraftClient client, int oldSlot) {
+    if (client == null || client.player == null) return;
     if (Config.get().easyPlaceSwapBackAfterManual && oldSlot != InvHelper.getSelectedSlot(client.player.getInventory())) {
       savedHotbarSlot = oldSlot;
       swapBackAtMs = System.currentTimeMillis() + HumanDelay.sampleGaussian(180, 290, 230, 25);
     }
   }
-
-  public void clearManualLock() { lockedManualPos = null; lockedManualState = null; }
-  public void releaseManualSneakIfHeld(MinecraftClient client) { clearManualLock(); if (manualSneakHeld) { AtbMovement.setSneak(client, false); manualSneakHeld = false; } }
 
   public void tickSwapBack(MinecraftClient client, HumanDelay delay) {
     if (savedHotbarSlot == -1 || client.player == null) return;
