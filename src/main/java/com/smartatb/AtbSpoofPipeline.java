@@ -6,11 +6,11 @@ import net.minecraft.block.AbstractRailBlock;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.network.PlayerListEntry;
 import net.minecraft.entity.Entity;
 import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemPlacementContext;
 import net.minecraft.item.ItemStack;
-import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.state.property.Properties;
 import net.minecraft.state.property.Property;
 import net.minecraft.util.ActionResult;
@@ -40,7 +40,6 @@ public final class AtbSpoofPipeline {
     final BlockHitResult hit;
     final RotTarget rot;
     final boolean isFluid;
-    final boolean refreshHeldSlot;
     final HumanDelay delay;
     final Runnable onFinished;
     boolean spoofVerified = false;
@@ -48,11 +47,10 @@ public final class AtbSpoofPipeline {
 
     PendingPlace(
       ClientPlayerEntity player, Hand hand, BlockHitResult hit, RotTarget rot,
-      boolean isFluid, boolean refreshHeldSlot, HumanDelay delay, Runnable onFinished
+      boolean isFluid, HumanDelay delay, Runnable onFinished
     ) {
       this.player = player; this.hand = hand; this.hit = hit; this.rot = rot;
-      this.isFluid = isFluid; this.refreshHeldSlot = refreshHeldSlot;
-      this.delay = delay; this.onFinished = onFinished;
+      this.isFluid = isFluid; this.delay = delay; this.onFinished = onFinished;
     }
   }
 
@@ -70,6 +68,19 @@ public final class AtbSpoofPipeline {
   public static boolean isBusy() { return pending != null; }
   public static boolean isReplaying() { return replaying; }
   public static void reset() { pending = null; replaying = false; }
+
+  public static void syncSlot(MinecraftClient client) {
+    if (client != null && client.interactionManager instanceof SlotSyncAccessor acc) {
+      acc.smartatb$syncSelectedSlot();
+    }
+  }
+
+  public static long getPlayerPingMs(MinecraftClient client) {
+    if (client == null || client.player == null || client.getNetworkHandler() == null) return 150L;
+    PlayerListEntry entry = client.getNetworkHandler().getPlayerListEntry(client.player.getUuid());
+    if (entry == null) return 150L;
+    return MathHelper.clamp(entry.getLatency(), 40, 600);
+  }
 
   public static RotTarget peekSpoofRotation() {
     PendingPlace p = pending;
@@ -93,9 +104,9 @@ public final class AtbSpoofPipeline {
 
   public static void enqueue(
     ClientPlayerEntity player, Hand hand, BlockHitResult hit, RotTarget rot,
-    boolean isFluid, boolean refreshHeldSlot, HumanDelay delay, Runnable onFinished
+    boolean isFluid, HumanDelay delay, Runnable onFinished
   ) {
-    pending = new PendingPlace(player, hand, hit, rot, isFluid, refreshHeldSlot, delay, onFinished);
+    pending = new PendingPlace(player, hand, hit, rot, isFluid, delay, onFinished);
   }
 
   public static void onStartClientTick(MinecraftClient client) {
@@ -126,15 +137,7 @@ public final class AtbSpoofPipeline {
     replaying = true;
     AtbEasyPlace.internalPlacing = true;
     try {
-      if (client.interactionManager instanceof SlotSyncAccessor acc) {
-        acc.smartatb$syncSelectedSlot();
-      }
-      if (p.refreshHeldSlot && p.hand == Hand.MAIN_HAND) {
-        int curSlot = player.getInventory().getSelectedSlot();
-        int altSlot = (curSlot == 0) ? 1 : 0;
-        client.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(altSlot));
-        client.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(curSlot));
-      }
+      syncSlot(client);
 
       float sy = alignYawNear(origYaw, p.rot.yaw());
       float sp = MathHelper.clamp(p.rot.pitch(), -89.5f, 89.5f);
