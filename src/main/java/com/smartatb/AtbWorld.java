@@ -40,7 +40,7 @@ public final class AtbWorld {
     private final InvPull invPull = new InvPull();
 
     private State state = State.IDLE;
-    private boolean running = false, climbAfterPlace = false;
+    private boolean running = false, climbAfterPlace = false, lastActionFluid = false;
     private BlockPos climbTargetPos = null;
     private LayerPlanner.Task task;
     private AtbEasyPlace.PlacementPlan plan;
@@ -178,7 +178,9 @@ public final class AtbWorld {
     private void handleWalking(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (task == null) { state = State.SELECT; return; }
       Item need = LayerPlanner.getRequiredItem(task.expected(), c.world.getBlockState(task.pos()));
-      if (need == Items.AIR || !InvHelper.hasItemAnywhere(p.getInventory(), need)) { AtbMovement.stopMove(c, true); task = null; state = State.SELECT; return; }
+      if (!task.needsBreak() && (need == Items.AIR || !InvHelper.hasItemAnywhere(p.getInventory(), need))) {
+        AtbMovement.stopMove(c, true); task = null; state = State.SELECT; return;
+      }
       if (AtbMovement.canPlaceNow(c, p, task, easyPlace)) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
       if (pathIdx >= path.size()) {
         AtbMovement.releaseMoveKeys(c);
@@ -250,7 +252,10 @@ public final class AtbWorld {
       if (need == Items.AIR || !InvHelper.hasItemAnywhere(p.getInventory(), need)) { task = null; state = State.SELECT; return; }
       if (!p.getMainHandStack().isOf(need)) {
         if (invPull.startIfNeeded(p, need, Config.get().buildHotbarSlot)) return;
-        if (!InvHelper.selectFromHotbar(c, need, delay)) return;
+        if (InvHelper.selectFromHotbar(c, need, delay)) {
+          AtbSpoofPipeline.syncSlot(c);
+        }
+        return;
       }
 
       plan = solved.get(); postRotTicks = 0;
@@ -265,10 +270,11 @@ public final class AtbWorld {
       if (rotator.isRotating() || task == null || plan == null || !AtbMovement.isPlayerStopped(p)) return;
       if (++postRotTicks < 2 || !delay.canAct(HumanDelay.ActionType.PLACE_BLOCK)) return;
 
+      lastActionFluid = plan.isFluidPlace();
       boolean placed = AtbMovement.executeSmartPlace(c, p, plan, task.expected(), rotator, delay);
       if (!placed) {
         if (aimRetry < 2) { aimRetry++; postRotTicks = 0; rotator.aimAt(p, plan.hitPoint(), delay); return; }
-        AtbDiagnostics.warn("LECH_RAYCAST", "Khong dat duoc: " + bName(task), task.pos()); failTask(task.pos()); return;
+        AtbDiagnostics.warn("LECH_RAYCAST", "Tam ngam chua trung: " + bName(task), task.pos()); failTask(task.pos()); return;
       }
       if (Config.get().verifyServerBlockState) {
         verifyMs = now + (AtbSpoofPipeline.isBusy() ? 160L : 0L);
@@ -281,10 +287,17 @@ public final class AtbWorld {
     private void handleVerifying(MinecraftClient c, long now) {
       if (task == null) { state = State.SELECT; return; }
       long elapsed = now - verifyMs;
-      if (elapsed < 220L) return;
+      long ping = AtbSpoofPipeline.getPlayerPingMs(c);
+      long minWait = Math.max(260L, ping + 120L);
+      long maxWait = Math.max(1050L, ping * 3L + 450L);
+
+      if (elapsed < minWait) return;
       BlockState act = c.world.getBlockState(task.pos());
-      if (LayerPlanner.isMatch(act, task.expected())) { doneTask(c, c.player, now); return; }
-      if (elapsed > 950L) {
+      if (LayerPlanner.isStepComplete(act, task.expected(), lastActionFluid)) {
+        doneTask(c, c.player, now);
+        return;
+      }
+      if (elapsed > maxWait) {
         AtbMovement.syncGhostBlock(c, task.pos());
         AtbDiagnostics.error("SERVER_CHAN", bName(task) + " -> " + AtbMovement.describeState(act) + " != " + AtbMovement.describeState(task.expected()), task.pos());
         failTask(task.pos());
@@ -292,8 +305,12 @@ public final class AtbWorld {
     }
 
     private void startTask(MinecraftClient c, ClientPlayerEntity p, LayerPlanner.Task t, long now) {
-      task = t; plan = null; aimRetry = 0; repath = 0; postRotTicks = 0; crouchTicks = 0;
-      status = "Y=" + planner.getCurrentY() + " | " + bName(t);
+      task = t; plan = null; aimRetry = 0; repath = 0; postRotTicks = 0; crouchTicks = 0; lastActionFluid = false;
+      BlockState cur = c.world.getBlockState(t.pos());
+      String tag = LayerPlanner.needsWaterBucketAction(cur, t.expected()) ? "Do nuoc -> "
+        : (LayerPlanner.needsDryBucketAction(cur, t.expected()) ? "Muc nuoc -> " : "");
+      status = "Y=" + planner.getCurrentY() + " | " + tag + bName(t);
+
       if (AtbMovement.canPlaceNow(c, p, t, easyPlace)) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
       rotator.cancel();
       if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
