@@ -192,19 +192,26 @@ public final class AtbAutoTasks {
     }
   }
   public static final class OrderRestock {
-    private enum State { IDLE, SEND_CMD, WAIT_GUI, SCAN_AND_TAKE, WAIT_CLOSE }
+    private enum State { IDLE, SEND_CMD, WAIT_GUI, HANDLE_GUI, WAIT_CLOSE }
 
     private final Map<Item, Integer> queue = new LinkedHashMap<>();
     private final Map<Item, Long> itemCooldown = new HashMap<>();
     private State state = State.IDLE;
     private Item curItem = null;
-    private int curTargetTotal = 0, curWantAdd = 0, lastSyncId = -1, pageMoves = 0;
-    private boolean clickedYourOrders = false;
-    private long stateMs = 0L;
+    private int curTargetTotal = 0, curWantAdd = 0, startCount = 0;
+    private int lastSyncId = -1, pageMoves = 0, collectClicks = 0, yourOrderClicks = 0;
+    private String lastTitle = "";
+    private long stateMs = 0L, lastClickMs = 0L;
 
     public boolean isActive() { return state != State.IDLE; }
-    public String getStatusText() { return (state == State.IDLE || curItem == null) ? "Order: Idle" : ("/order: " + curItem.getName().getString()); }
-    public boolean isOnCooldown(Item item) { return item != null && itemCooldown.getOrDefault(item, 0L) > System.currentTimeMillis(); }
+
+    public String getStatusText() {
+      return (state == State.IDLE || curItem == null) ? "Order: Idle" : ("/order: " + curItem.getName().getString());
+    }
+
+    public boolean isOnCooldown(Item item) {
+      return item != null && itemCooldown.getOrDefault(item, 0L) > System.currentTimeMillis();
+    }
 
     public boolean startRestockForLayer(Map<Item, Integer> missingByItem) {
       if (isActive() || missingByItem.isEmpty()) return false;
@@ -227,10 +234,10 @@ public final class AtbAutoTasks {
       ClientPlayerEntity p = c.player;
       long now = System.currentTimeMillis();
 
-      if (now - stateMs > 8000L) {
+      if (now - stateMs > 9000L) {
         if (curItem != null) {
           itemCooldown.put(curItem, now + 30_000L);
-          AtbDiagnostics.warn("ORDER_TIMEOUT", "Qua 8s khong lay duoc " + curItem.getName().getString() + " tu /order", p.getBlockPos());
+          AtbDiagnostics.warn("ORDER_TIMEOUT", "Qua 9s khong lay duoc " + curItem.getName().getString() + " tu /order", p.getBlockPos());
         }
         closeScreen(c);
         if (!advanceNextItem(p)) state = State.IDLE;
@@ -240,9 +247,12 @@ public final class AtbAutoTasks {
       switch (state) {
         case SEND_CMD -> {
           if (curItem == null) { state = State.IDLE; return; }
-          if (curTargetTotal == 0) curTargetTotal = InvHelper.countItem(p.getInventory(), curItem) + Math.max(1, curWantAdd);
-          if (InvHelper.countItem(p.getInventory(), curItem) >= curTargetTotal
-            || InvHelper.countEmptySlots(p.getInventory()) <= Config.get().orderMinFreeSlotsToKeep) {
+          int have = InvHelper.countItem(p.getInventory(), curItem);
+          if (curTargetTotal == 0) {
+            startCount = have;
+            curTargetTotal = have + Math.max(1, curWantAdd);
+          }
+          if (have >= curTargetTotal || InvHelper.countEmptySlots(p.getInventory()) <= Config.get().orderMinFreeSlotsToKeep) {
             if (!advanceNextItem(p)) state = State.IDLE;
             return;
           }
@@ -253,79 +263,141 @@ public final class AtbAutoTasks {
           p.networkHandler.sendChatCommand(cmd);
           delay.markActed(HumanDelay.ActionType.CHAT_COMMAND);
           delay.markActed(HumanDelay.ActionType.GUI_OPEN_WAIT);
-          lastSyncId = -1; pageMoves = 0; clickedYourOrders = false;
+          lastSyncId = -1; lastTitle = ""; pageMoves = 0; collectClicks = 0; yourOrderClicks = 0;
           transition(State.WAIT_GUI);
         }
+
         case WAIT_GUI -> {
-          if (!(c.currentScreen instanceof HandledScreen) || !delay.canAct(HumanDelay.ActionType.GUI_OPEN_WAIT)) return;
-          transition(State.SCAN_AND_TAKE);
+          if (!(c.currentScreen instanceof HandledScreen)) return;
+          if (!delay.canAct(HumanDelay.ActionType.GUI_OPEN_WAIT)) return;
+          transition(State.HANDLE_GUI);
         }
-        case SCAN_AND_TAKE -> {
-          if (!(c.currentScreen instanceof HandledScreen screen)) { if (!advanceNextItem(p)) state = State.IDLE; return; }
-          if (InvHelper.countItem(p.getInventory(), curItem) >= curTargetTotal
-            || InvHelper.countEmptySlots(p.getInventory()) <= Config.get().orderMinFreeSlotsToKeep) {
-            delay.markActed(HumanDelay.ActionType.GUI_CLOSE_WAIT); transition(State.WAIT_CLOSE); return;
+
+        case HANDLE_GUI -> {
+          if (!(c.currentScreen instanceof HandledScreen screen)) {
+            if (!advanceNextItem(p)) state = State.IDLE;
+            return;
           }
           if (!delay.canAct(HumanDelay.ActionType.GUI_CLICK)) return;
 
           ScreenHandler h = screen.getScreenHandler();
-          if (h.syncId != lastSyncId) {
-            lastSyncId = h.syncId; delay.markActed(HumanDelay.ActionType.GUI_OPEN_WAIT); transition(State.WAIT_GUI); return;
+          String title = screen.getTitle().getString().toLowerCase(Locale.ROOT);
+          if (h.syncId != lastSyncId || !title.equals(lastTitle)) {
+            lastSyncId = h.syncId;
+            lastTitle = title;
+            collectClicks = 0;
+            yourOrderClicks = 0;
+            delay.markActed(HumanDelay.ActionType.GUI_OPEN_WAIT);
+            transition(State.WAIT_GUI);
+            return;
           }
 
           int topSize = Math.max(0, h.slots.size() - 36);
           if (topSize == 0) { transition(State.WAIT_CLOSE); return; }
 
-          String title = screen.getTitle().getString().toLowerCase(Locale.ROOT);
-          boolean isYourMenu = title.contains("your") || title.contains("my order") || title.contains("storage")
-            || title.contains("claim") || title.contains("deliver") || title.contains("collect") || title.contains("stash");
-          int contentLimit = (topSize >= 27) ? (topSize - 9) : topSize;
-
-          if (!isYourMenu && !clickedYourOrders) {
-            int btn = findBtn(h, topSize, "your order", "my order", "cua ban");
-            if (btn != -1) {
-              clickedYourOrders = true;
-              c.interactionManager.clickSlot(h.syncId, btn, 0, SlotActionType.PICKUP, p);
-              delay.markActed(HumanDelay.ActionType.GUI_CLICK); stateMs = now; return;
+          if (title.contains("collect")) {
+            int have = InvHelper.countItem(p.getInventory(), curItem);
+            if (have >= curTargetTotal || InvHelper.countEmptySlots(p.getInventory()) <= Config.get().orderMinFreeSlotsToKeep) {
+              delay.markActed(HumanDelay.ActionType.GUI_CLOSE_WAIT);
+              transition(State.WAIT_CLOSE);
+              return;
             }
-          }
-
-          int match = -1;
-          boolean looksLikeOrderEntry = false;
-          for (int i = 0; i < contentLimit; i++) {
-            ItemStack st = h.getSlot(i).getStack();
-            if (st.isEmpty() || !st.isOf(curItem) || isUiItem(st)) continue;
-            match = i;
-            String nm = st.getName().getString().toLowerCase(Locale.ROOT);
-            looksLikeOrderEntry = title.contains("order") && !title.contains("deliver") && !title.contains("collect")
-              && !title.contains("storage") && !title.contains("claim") && st.getCount() == 1
-              && !nm.equals(curItem.getName().getString().toLowerCase(Locale.ROOT));
-            break;
-          }
-
-          if (match != -1) {
-            c.interactionManager.clickSlot(h.syncId, match, 0, looksLikeOrderEntry ? SlotActionType.PICKUP : SlotActionType.QUICK_MOVE, p);
-            delay.markActed(HumanDelay.ActionType.GUI_CLICK); stateMs = now; return;
-          }
-
-          if (pageMoves < 3) {
-            int nextBtn = findBtn(h, topSize, "next", "trang sau", "->");
-            if (nextBtn != -1) {
-              pageMoves++;
-              c.interactionManager.clickSlot(h.syncId, nextBtn, 0, SlotActionType.PICKUP, p);
-              delay.markActed(HumanDelay.ActionType.GUI_CLICK); stateMs = now; return;
+            int takeSlot = -1;
+            for (int i = 0; i < topSize; i++) {
+              ItemStack st = h.getSlot(i).getStack();
+              if (!st.isEmpty() && st.isOf(curItem)) { takeSlot = i; break; }
             }
+            if (takeSlot != -1) {
+              c.interactionManager.clickSlot(h.syncId, takeSlot, 0, SlotActionType.QUICK_MOVE, p);
+              delay.markActed(HumanDelay.ActionType.GUI_CLICK);
+              stateMs = now;
+              return;
+            }
+            if (InvHelper.countItem(p.getInventory(), curItem) <= startCount) {
+              itemCooldown.put(curItem, now + 30_000L);
+              AtbDiagnostics.warn("ORDER_HET_DO", "Order " + curItem.getName().getString() + " da het do trong Collect Items", p.getBlockPos());
+            }
+            delay.markActed(HumanDelay.ActionType.GUI_CLOSE_WAIT);
+            transition(State.WAIT_CLOSE);
+            return;
+          }
+
+          if (title.contains("edit order") || title.contains("edit")) {
+            if (collectClicks >= 2 && now - lastClickMs > 900L) {
+              itemCooldown.put(curItem, now + 30_000L);
+              AtbDiagnostics.warn("ORDER_CHUA_CO_DO", "Order " + curItem.getName().getString() + " chua co do de Collect", p.getBlockPos());
+              delay.markActed(HumanDelay.ActionType.GUI_CLOSE_WAIT);
+              transition(State.WAIT_CLOSE);
+              return;
+            }
+            int collectSlot = findSlotByNameOrItem(h, 0, topSize, Items.CHEST, "collect");
+            if (collectSlot != -1) {
+              collectClicks++;
+              lastClickMs = now;
+              c.interactionManager.clickSlot(h.syncId, collectSlot, 0, SlotActionType.PICKUP, p);
+              delay.markActed(HumanDelay.ActionType.GUI_CLICK);
+              stateMs = now;
+              return;
+            }
+            itemCooldown.put(curItem, now + 30_000L);
+            AtbDiagnostics.warn("ORDER_LOI_EDIT", "Khong thay ruong Collect trong Edit Order", p.getBlockPos());
+            delay.markActed(HumanDelay.ActionType.GUI_CLOSE_WAIT);
+            transition(State.WAIT_CLOSE);
+            return;
+          }
+
+          if (title.contains("your order") || title.contains("my order")) {
+            int contentLimit = (topSize >= 18) ? (topSize - 9) : topSize;
+            int orderSlot = -1;
+            for (int i = 0; i < contentLimit; i++) {
+              ItemStack st = h.getSlot(i).getStack();
+              if (!st.isEmpty() && st.isOf(curItem)) { orderSlot = i; break; }
+            }
+            if (orderSlot != -1) {
+              c.interactionManager.clickSlot(h.syncId, orderSlot, 0, SlotActionType.PICKUP, p);
+              delay.markActed(HumanDelay.ActionType.GUI_CLICK);
+              stateMs = now;
+              return;
+            }
+            if (pageMoves < 2) {
+              int nextBtn = findBtnByName(h, contentLimit, topSize, "next", "trang sau", "->");
+              if (nextBtn != -1) {
+                pageMoves++;
+                c.interactionManager.clickSlot(h.syncId, nextBtn, 0, SlotActionType.PICKUP, p);
+                delay.markActed(HumanDelay.ActionType.GUI_CLICK);
+                stateMs = now;
+                return;
+              }
+            }
+            itemCooldown.put(curItem, now + 30_000L);
+            AtbDiagnostics.warn("ORDER_KHONG_CO", "Khong thay order " + curItem.getName().getString() + " trong Your Orders", p.getBlockPos());
+            delay.markActed(HumanDelay.ActionType.GUI_CLOSE_WAIT);
+            transition(State.WAIT_CLOSE);
+            return;
+          }
+
+          int navStart = Math.max(0, topSize - 9);
+          int yourBtn = findSlotByNameOrItem(h, navStart, topSize, Items.BARREL, "your order", "my order");
+          if (yourBtn != -1 && yourOrderClicks < 2) {
+            yourOrderClicks++;
+            c.interactionManager.clickSlot(h.syncId, yourBtn, 0, SlotActionType.PICKUP, p);
+            delay.markActed(HumanDelay.ActionType.GUI_CLICK);
+            stateMs = now;
+            return;
           }
 
           itemCooldown.put(curItem, now + 30_000L);
-          AtbDiagnostics.warn("ORDER_KHONG_CO", "Khong thay " + curItem.getName().getString() + " trong /order (nghi 30s)", p.getBlockPos());
-          delay.markActed(HumanDelay.ActionType.GUI_CLOSE_WAIT); transition(State.WAIT_CLOSE);
+          AtbDiagnostics.warn("ORDER_KHONG_THAY_NUT", "Khong thay nut Your Orders trong GUI /order", p.getBlockPos());
+          delay.markActed(HumanDelay.ActionType.GUI_CLOSE_WAIT);
+          transition(State.WAIT_CLOSE);
         }
+
         case WAIT_CLOSE -> {
           if (!delay.canAct(HumanDelay.ActionType.GUI_CLOSE_WAIT)) return;
           closeScreen(c);
           if (!advanceNextItem(p)) state = State.IDLE;
         }
+
         case IDLE -> {}
       }
     }
@@ -336,26 +408,32 @@ public final class AtbAutoTasks {
       var next = it.next();
       it.remove();
       curItem = next.getKey(); curWantAdd = next.getValue();
-      curTargetTotal = (p != null) ? (InvHelper.countItem(p.getInventory(), curItem) + curWantAdd) : 0;
+      startCount = (p != null) ? InvHelper.countItem(p.getInventory(), curItem) : 0;
+      curTargetTotal = (p != null) ? (startCount + curWantAdd) : 0;
       transition(State.SEND_CMD);
       return true;
     }
 
-    private int findBtn(ScreenHandler h, int topSize, String... kws) {
-      for (int i = 0; i < topSize; i++) {
+    private int findSlotByNameOrItem(ScreenHandler h, int from, int to, Item fallbackItem, String... kws) {
+      int fallback = -1;
+      for (int i = from; i < to && i < h.slots.size(); i++) {
+        ItemStack st = h.getSlot(i).getStack();
+        if (st.isEmpty()) continue;
+        String nm = st.getName().getString().toLowerCase(Locale.ROOT);
+        for (String kw : kws) if (nm.contains(kw)) return i;
+        if (fallback == -1 && fallbackItem != null && st.isOf(fallbackItem)) fallback = i;
+      }
+      return fallback;
+    }
+
+    private int findBtnByName(ScreenHandler h, int from, int to, String... kws) {
+      for (int i = from; i < to && i < h.slots.size(); i++) {
         ItemStack st = h.getSlot(i).getStack();
         if (st.isEmpty()) continue;
         String nm = st.getName().getString().toLowerCase(Locale.ROOT);
         for (String kw : kws) if (nm.contains(kw)) return i;
       }
       return -1;
-    }
-
-    private boolean isUiItem(ItemStack st) {
-      String nm = st.getName().getString().toLowerCase(Locale.ROOT);
-      return nm.contains("search") || nm.contains("filter") || nm.contains("sort")
-        || nm.contains("next") || nm.contains("prev") || nm.contains("back")
-        || nm.contains("close") || nm.contains("your order") || nm.contains("my order");
     }
 
     private void closeScreen(MinecraftClient c) {
