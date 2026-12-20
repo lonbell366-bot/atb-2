@@ -122,12 +122,12 @@ public final class AtbWorld {
     private void handleSelect(MinecraftClient c, ClientPlayerEntity p, long now) {
       int y = planner.getCurrentY();
 
-      Item nearestMiss = planner.findNearestMissingItem(c.world, p.getBlockPos(), p.getInventory());
-      if (Config.get().autoOrderRestockEnabled && nearestMiss != null && !orderRestock.isOnCooldown(nearestMiss)
+      Item priorityMiss = planner.findPriorityMissingItem(c.world, p.getBlockPos(), p.getInventory(), orderRestock::isOnCooldown);
+      if (Config.get().autoOrderRestockEnabled && priorityMiss != null
         && InvHelper.countEmptySlots(p.getInventory()) > Config.get().orderMinFreeSlotsToKeep) {
-        Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, p.getBlockPos(), p.getInventory());
+        Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, p.getBlockPos(), p.getInventory(), orderRestock::isOnCooldown);
         if (!m.isEmpty() && orderRestock.startRestockForLayer(m)) {
-          AtbMovement.stopMove(c, true); status = "Lay /order: " + nearestMiss.getName().getString(); return;
+          AtbMovement.stopMove(c, true); status = "Lay /order: " + priorityMiss.getName().getString(); return;
         }
       }
 
@@ -142,7 +142,7 @@ public final class AtbWorld {
       Optional<LayerPlanner.Task> next = planner.selectNext(c, p, easyPlace);
       if (next.isEmpty()) {
         AtbMovement.stopMove(c, true);
-        Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, p.getBlockPos(), p.getInventory());
+        Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, p.getBlockPos(), p.getInventory(), orderRestock::isOnCooldown);
         if (!m.isEmpty()) {
           if (Config.get().autoOrderRestockEnabled && orderRestock.startRestockForLayer(m)) { status = "Thieu " + m.size() + " loai -> /order"; return; }
           AtbDiagnostics.reportMissingMaterials(m, y, p.getBlockPos()); status = "Thieu vat lieu tang Y=" + y; return;
