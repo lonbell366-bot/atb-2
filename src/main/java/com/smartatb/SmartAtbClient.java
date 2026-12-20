@@ -41,6 +41,7 @@ public final class SmartAtbClient implements ClientModInitializer {
       new KeyBinding("key.smartatb.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F10, CATEGORY)
     );
 
+    AtbEasyPlace.bindEngine(engine);
     ClientTickEvents.START_CLIENT_TICK.register(AtbSpoofPipeline::onStartClientTick);
     ClientTickEvents.END_CLIENT_TICK.register(this::onEndTick);
 
@@ -65,8 +66,7 @@ public final class SmartAtbClient implements ClientModInitializer {
     engine.onTick(client);
 
     if (client.currentScreen == null && !engine.isRunning()) {
-      boolean holdKey = keyEasyPlace.isPressed()
-        || (Config.get().easyPlaceEnabled && client.options.useKey.isPressed() && !client.player.isUsingItem());
+      boolean holdKey = keyEasyPlace.isPressed();
 
       if (holdKey) {
         Optional<AtbLitematica.SchematicHit> hit = AtbLitematica.raycastSchematicTarget(
