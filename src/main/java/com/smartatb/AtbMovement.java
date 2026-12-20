@@ -73,10 +73,10 @@ public final class AtbMovement {
       AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(
         p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected
       );
-      if (rot != null && !AtbSpoofPipeline.isCurrentViewMatch(
-        p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected
+      if (rot != null && !AtbSpoofPipeline.isCurrentViewRobust(
+        p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 1.5f
       )) {
-        AtbSpoofPipeline.enqueue(Hand.MAIN_HAND, hit, rot, false, delay);
+        AtbSpoofPipeline.enqueue(p, Hand.MAIN_HAND, hit, rot, false, true, delay, null);
         return true;
       }
     }
