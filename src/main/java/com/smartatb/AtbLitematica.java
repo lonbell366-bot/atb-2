@@ -186,6 +186,7 @@ public final class AtbLitematica {
       if (expected.isOf(Blocks.WATER)) return isStillFluid(expected) ? Items.WATER_BUCKET : Items.AIR;
       if (expected.isOf(Blocks.LAVA)) return isStillFluid(expected) ? Items.LAVA_BUCKET : Items.AIR;
       if (needsWaterBucketAction(actual, expected)) return Items.WATER_BUCKET;
+      if (needsDryBucketAction(actual, expected)) return Items.BUCKET;
       return expected.getBlock().asItem();
     }
 
@@ -198,6 +199,12 @@ public final class AtbLitematica {
       return expected.contains(Properties.WATERLOGGED) && expected.get(Properties.WATERLOGGED)
         && actual != null && actual.getBlock() == expected.getBlock()
         && actual.contains(Properties.WATERLOGGED) && !actual.get(Properties.WATERLOGGED);
+    }
+
+    public static boolean needsDryBucketAction(BlockState actual, BlockState expected) {
+      return expected.contains(Properties.WATERLOGGED) && !expected.get(Properties.WATERLOGGED)
+        && actual != null && actual.getBlock() == expected.getBlock()
+        && actual.contains(Properties.WATERLOGGED) && actual.get(Properties.WATERLOGGED);
     }
 
     public Optional<BlockPos> findNearestPlacedStandBlock(ClientWorld world, BlockPos playerPos) {
@@ -219,9 +226,10 @@ public final class AtbLitematica {
       for (BlockPos p : currentLayerList()) {
         BlockState exp = map.get(p), act = world.getBlockState(p);
         if (isMatch(act, exp) || classify(exp, act) != Phase.MAIN || p.equals(playerPos) || p.equals(playerPos.up())) continue;
+        if (needsWaterBucketAction(act, exp) || needsDryBucketAction(act, exp)) continue;
         Item item = getRequiredItem(exp, act);
         if (item == Items.AIR || !InvHelper.hasItemAnywhere(inv, item)) continue;
-        boolean needsBreak = !act.isAir() && !act.isReplaceable() && !needsWaterBucketAction(act, exp);
+        boolean needsBreak = !act.isAir() && !act.isReplaceable();
         if (!needsBreak && !hasAnySupportNeighbor(world, p)) continue;
         double sc = Math.sqrt(p.getSquaredDistance(playerPos)) + (deferred.getOrDefault(p, 0L) > now ? 15.0 : 0.0);
         if (sc < bestScore) { bestScore = sc; best = new Task(p, exp, Phase.MAIN, needsBreak); }
@@ -296,7 +304,7 @@ public final class AtbLitematica {
       for (Item item : sorted) {
         if (onCooldown != null && onCooldown.test(item)) continue;
         int have = InvHelper.countItem(inv, item);
-        if (item == Items.WATER_BUCKET || item == Items.LAVA_BUCKET) {
+        if (item == Items.WATER_BUCKET || item == Items.LAVA_BUCKET || item == Items.BUCKET) {
           if (have == 0) missing.put(item, 2);
           continue;
         }
@@ -319,11 +327,18 @@ public final class AtbLitematica {
           BlockState exp = map.get(pos), act = world.getBlockState(pos);
           if (isMatch(act, exp)) continue;
           unfinished = true;
-          Item item = getRequiredItem(exp, act);
-          if (item == Items.AIR || !InvHelper.hasItemAnywhere(inv, item)) continue;
           boolean water = needsWaterBucketAction(act, exp);
-          boolean needsBreak = !water && !act.isAir() && !act.isReplaceable();
-          if (!needsBreak && !water && !hasAnySupportNeighbor(world, pos)) continue;
+          boolean dry = needsDryBucketAction(act, exp);
+          boolean needsBreak = !water && !dry && !act.isAir() && !act.isReplaceable();
+
+          Item item = getRequiredItem(exp, act);
+          if (dry && !InvHelper.hasItemAnywhere(inv, Items.BUCKET)) {
+            needsBreak = true;
+            dry = false;
+            item = exp.getBlock().asItem();
+          }
+          if (item == Items.AIR || !InvHelper.hasItemAnywhere(inv, item)) continue;
+          if (!needsBreak && !water && !dry && !hasAnySupportNeighbor(world, pos)) continue;
           if (water && act.isAir() && !hasAnySupportNeighbor(world, pos)) continue;
 
           Task t = new Task(pos, exp, classify(exp, act), needsBreak);
@@ -357,24 +372,39 @@ public final class AtbLitematica {
 
     public static Phase classify(BlockState exp, BlockState act) {
       Block b = exp.getBlock();
-      if (b instanceof FluidBlock || needsWaterBucketAction(act, exp)) return Phase.FLUID;
+      if (b instanceof LeavesBlock && (needsWaterBucketAction(act, exp) || needsDryBucketAction(act, exp))) {
+        return Phase.MAIN;
+      }
+      if (b instanceof FluidBlock || needsWaterBucketAction(act, exp) || needsDryBucketAction(act, exp)) return Phase.FLUID;
       if (b instanceof RedstoneWireBlock || b instanceof TorchBlock || b instanceof AbstractRailBlock
         || b instanceof CarpetBlock || b instanceof SugarCaneBlock || b instanceof LeverBlock
         || b instanceof ButtonBlock || b instanceof RepeaterBlock || b instanceof ComparatorBlock) return Phase.FRAGILE;
       return Phase.MAIN;
     }
 
-    public static boolean isMatch(BlockState a, BlockState e) {
-      if (e.isOf(Blocks.WATER) || e.isOf(Blocks.LAVA)) {
-        return !isStillFluid(e) || (a.getBlock() == e.getBlock() && isStillFluid(a));
-      }
+    public static boolean isStepComplete(BlockState actual, BlockState expected, boolean wasFluidAction) {
+      if (isMatch(actual, expected)) return true;
+      if (wasFluidAction) return false;
+      if (needsWaterBucketAction(actual, expected) && matchesNonWaterProps(actual, expected)) return true;
+      return false;
+    }
+
+    private static boolean matchesNonWaterProps(BlockState a, BlockState e) {
       if (a.getBlock() != e.getBlock()) return false;
-      if (e.contains(Properties.WATERLOGGED) && a.contains(Properties.WATERLOGGED) && a.get(Properties.WATERLOGGED) != e.get(Properties.WATERLOGGED)) return false;
       if (e.contains(Properties.FACING) && a.contains(Properties.FACING) && a.get(Properties.FACING) != e.get(Properties.FACING)) return false;
       if (e.contains(Properties.HORIZONTAL_FACING) && a.contains(Properties.HORIZONTAL_FACING) && a.get(Properties.HORIZONTAL_FACING) != e.get(Properties.HORIZONTAL_FACING)) return false;
       if (e.contains(Properties.SLAB_TYPE) && a.contains(Properties.SLAB_TYPE) && a.get(Properties.SLAB_TYPE) != e.get(Properties.SLAB_TYPE)) return false;
       if (e.contains(Properties.BLOCK_HALF) && a.contains(Properties.BLOCK_HALF) && a.get(Properties.BLOCK_HALF) != e.get(Properties.BLOCK_HALF)) return false;
       if (e.contains(Properties.AXIS) && a.contains(Properties.AXIS) && a.get(Properties.AXIS) != e.get(Properties.AXIS)) return false;
+      return true;
+    }
+
+    public static boolean isMatch(BlockState a, BlockState e) {
+      if (e.isOf(Blocks.WATER) || e.isOf(Blocks.LAVA)) {
+        return !isStillFluid(e) || (a.getBlock() == e.getBlock() && isStillFluid(a));
+      }
+      if (!matchesNonWaterProps(a, e)) return false;
+      if (e.contains(Properties.WATERLOGGED) && a.contains(Properties.WATERLOGGED) && a.get(Properties.WATERLOGGED) != e.get(Properties.WATERLOGGED)) return false;
       return true;
     }
 
