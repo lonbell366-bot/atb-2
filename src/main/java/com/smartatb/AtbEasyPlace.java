@@ -1,0 +1,244 @@
+package com.smartatb;
+
+import com.smartatb.AtbCore.Config;
+import com.smartatb.AtbCore.HumanDelay;
+import com.smartatb.AtbCore.InvHelper;
+import com.smartatb.AtbCore.LegitRotator;
+import com.smartatb.AtbLitematica.LayerPlanner;
+import net.minecraft.block.*;
+import net.minecraft.block.enums.BlockHalf;
+import net.minecraft.block.enums.SlabType;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.world.ClientWorld;
+import net.minecraft.item.Item;
+import net.minecraft.item.Items;
+import net.minecraft.state.property.Properties;
+import net.minecraft.util.Hand;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.ThreadLocalRandom;
+
+public final class AtbEasyPlace {
+
+  public static volatile boolean internalPlacing = false;
+
+  private static final double[][] UV_FULL = {
+    {0.50, 0.50}, {0.50, 0.86}, {0.76, 0.78}, {0.24, 0.78},
+    {0.78, 0.50}, {0.22, 0.50}, {0.76, 0.24}, {0.24, 0.24}, {0.50, 0.22}
+  };
+  private static final double[][] UV_TOP = {{0.50, 0.78}, {0.76, 0.80}, {0.24, 0.80}, {0.50, 0.86}};
+  private static final double[][] UV_BOT = {{0.50, 0.24}, {0.76, 0.22}, {0.24, 0.22}, {0.50, 0.16}};
+
+  public record PlacementPlan(
+    BlockPos targetPos, BlockPos supportPos, Direction supportFace, Vec3d hitPoint,
+    boolean mustSneak, boolean isFluidPlace
+  ) {}
+
+  private int savedHotbarSlot = -1;
+  private long swapBackAtMs = 0L;
+  private boolean manualSneakHeld = false;
+  private BlockPos lockedManualPos = null;
+  private BlockState lockedManualState = null;
+
+  public Optional<PlacementPlan> solvePlacement(
+    ClientWorld world, ClientPlayerEntity player, BlockPos targetPos, BlockState expected, double maxReach
+  ) {
+    Vec3d eye = player.getEyePos();
+    BlockState existing = world.getBlockState(targetPos);
+
+    if (LayerPlanner.needsWaterBucketAction(existing, expected)) {
+      return solveFluidPlacement(world, player, targetPos, existing, expected, maxReach);
+    }
+
+    if (expected.contains(Properties.SLAB_TYPE) && expected.get(Properties.SLAB_TYPE) == SlabType.DOUBLE
+      && existing.getBlock() == expected.getBlock() && existing.contains(Properties.SLAB_TYPE)) {
+      Direction face = (existing.get(Properties.SLAB_TYPE) == SlabType.BOTTOM) ? Direction.UP : Direction.DOWN;
+      Vec3d pt = LegitRotator.facePoint(targetPos, face, 0.5, 0.5);
+      if (eye.squaredDistanceTo(pt) <= maxReach * maxReach && hitsExactFace(world, player, eye, pt, targetPos, face, maxReach)) {
+        return Optional.of(new PlacementPlan(targetPos, targetPos, face, pt, Config.get().sneakBeforePlace, false));
+      }
+    }
+
+    Boolean upper = resolveUpperHalf(expected);
+    double[][] uvs = (upper == null) ? UV_FULL : (upper ? UV_TOP : UV_BOT);
+    ThreadLocalRandom rng = ThreadLocalRandom.current();
+    boolean mustSneak = Config.get().sneakBeforePlace || touchesContainer(world, targetPos);
+
+    for (Direction nDir : getAllowedSupportNeighbors(expected)) {
+      BlockPos sup = targetPos.offset(nDir);
+      if (!isSolidSupport(world, sup)) continue;
+      Direction face = nDir.getOpposite();
+      if (upper != null && (face == Direction.UP || face == Direction.DOWN)
+        && !((face == Direction.DOWN && upper) || (face == Direction.UP && !upper))) continue;
+
+      for (double[] uv : uvs) {
+        double u = MathHelper.clamp(uv[0] + rng.nextDouble(-0.02, 0.02), 0.14, 0.86);
+        double v = MathHelper.clamp(uv[1] + rng.nextDouble(-0.02, 0.02), 0.14, 0.88);
+        Vec3d pt = LegitRotator.facePoint(sup, face, u, v);
+        if (eye.squaredDistanceTo(pt) > maxReach * maxReach) continue;
+        if (hitsExactFace(world, player, eye, pt, sup, face, maxReach)) {
+          return Optional.of(new PlacementPlan(targetPos, sup, face, pt, mustSneak, false));
+        }
+      }
+    }
+    return Optional.empty();
+  }
+
+  private Optional<PlacementPlan> solveFluidPlacement(
+    ClientWorld world, ClientPlayerEntity player, BlockPos targetPos, BlockState existing, BlockState expected, double maxReach
+  ) {
+    Vec3d eye = player.getEyePos();
+    if (!existing.isAir() && !existing.isReplaceable() && existing.getBlock() == expected.getBlock()) {
+      for (Direction f : new Direction[]{Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.DOWN}) {
+        Vec3d pt = LegitRotator.facePoint(targetPos, f, 0.5, 0.5);
+        if (eye.squaredDistanceTo(pt) <= maxReach * maxReach && hitsExactFace(world, player, eye, pt, targetPos, f, maxReach)) {
+          return Optional.of(new PlacementPlan(targetPos, targetPos, f, pt, true, true));
+        }
+      }
+      return Optional.empty();
+    }
+    for (Direction nDir : new Direction[]{Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP}) {
+      BlockPos sup = targetPos.offset(nDir);
+      if (!isSolidSupport(world, sup)) continue;
+      Direction f = nDir.getOpposite();
+      Vec3d pt = LegitRotator.facePoint(sup, f, 0.5, 0.5);
+      if (eye.squaredDistanceTo(pt) <= maxReach * maxReach && hitsExactFace(world, player, eye, pt, sup, f, maxReach)) {
+        return Optional.of(new PlacementPlan(targetPos, sup, f, pt, touchesContainer(world, targetPos), true));
+      }
+    }
+    return Optional.empty();
+  }
+
+  private boolean hitsExactFace(ClientWorld w, ClientPlayerEntity p, Vec3d eye, Vec3d pt, BlockPos sup, Direction face, double maxReach) {
+    Vec3d end = eye.add(pt.subtract(eye).normalize().multiply(maxReach));
+    BlockHitResult hit = w.raycast(new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, p));
+    return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(sup) && hit.getSide() == face;
+  }
+
+  public boolean hasManualPending() { return lockedManualPos != null && lockedManualState != null; }
+  public BlockPos getLockedManualPos() { return lockedManualPos; }
+  public void queueManualPlace(BlockPos pos, BlockState state) { lockedManualPos = pos; lockedManualState = state; }
+
+  public boolean tryAssistManualPlace(
+    MinecraftClient client, BlockPos targetPos, BlockState expected, HumanDelay delay, AtbAutoTasks.InvPull invPull
+  ) {
+    if (!Config.get().easyPlaceEnabled || client.player == null || client.world == null || client.interactionManager == null) return false;
+    if (AtbSpoofPipeline.isBusy() || (invPull != null && invPull.isActive())) return false;
+
+    if (lockedManualPos != null && lockedManualState != null
+      && !LayerPlanner.isMatch(client.world.getBlockState(lockedManualPos), lockedManualState)) {
+      targetPos = lockedManualPos; expected = lockedManualState;
+    } else if (targetPos != null && expected != null) {
+      lockedManualPos = targetPos; lockedManualState = expected;
+    } else { clearManualLock(); return false; }
+
+    if (!delay.canAct(HumanDelay.ActionType.PLACE_BLOCK)) return false;
+    Item needed = LayerPlanner.getRequiredItem(expected, client.world.getBlockState(targetPos));
+    if (needed == Items.AIR) { clearManualLock(); return false; }
+
+    Optional<PlacementPlan> opt = solvePlacement(client.world, client.player, targetPos, expected, Math.max(4.4, Config.get().maxPlaceReach));
+    if (opt.isEmpty()) { clearManualLock(); return false; }
+    PlacementPlan plan = opt.get();
+
+    int oldSlot = InvHelper.getSelectedSlot(client.player.getInventory());
+    if (!client.player.getMainHandStack().isOf(needed)) {
+      if (Config.get().easyPlaceAutoPullFromInventory) {
+        if (invPull != null && invPull.startIfNeeded(client.player, needed, Config.get().buildHotbarSlot)) return false;
+        if (!InvHelper.selectFromHotbar(client, needed, delay)) return false;
+      } else { clearManualLock(); return false; }
+    }
+
+    if (plan.mustSneak() && !AtbMovement.isSneakActive(client)) {
+      if (delay.canAct(HumanDelay.ActionType.SNEAK_TOGGLE)) {
+        AtbMovement.setSneak(client, true); manualSneakHeld = true; delay.markActed(HumanDelay.ActionType.SNEAK_TOGGLE);
+      }
+      return false;
+    }
+
+    BlockHitResult hit = new BlockHitResult(plan.hitPoint(), plan.supportFace(), plan.supportPos(), false);
+    if (Config.get().allowSpoofFacing && !plan.isFluidPlace()) {
+      AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(
+        client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected
+      );
+      if (rot != null && !AtbSpoofPipeline.isCurrentViewMatch(
+        client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected
+      )) {
+        AtbSpoofPipeline.enqueue(Hand.MAIN_HAND, hit, rot, false, delay);
+        clearManualLock();
+        scheduleSwapBack(client, oldSlot);
+        return true;
+      }
+    }
+
+    boolean ok = AtbMovement.placeHit(client, client.player, hit, plan.isFluidPlace(), delay);
+    clearManualLock();
+    if (ok) scheduleSwapBack(client, oldSlot);
+    return ok;
+  }
+
+  private void scheduleSwapBack(MinecraftClient client, int oldSlot) {
+    if (Config.get().easyPlaceSwapBackAfterManual && oldSlot != InvHelper.getSelectedSlot(client.player.getInventory())) {
+      savedHotbarSlot = oldSlot;
+      swapBackAtMs = System.currentTimeMillis() + HumanDelay.sampleGaussian(180, 290, 230, 25);
+    }
+  }
+
+  public void clearManualLock() { lockedManualPos = null; lockedManualState = null; }
+  public void releaseManualSneakIfHeld(MinecraftClient client) { clearManualLock(); if (manualSneakHeld) { AtbMovement.setSneak(client, false); manualSneakHeld = false; } }
+
+  public void tickSwapBack(MinecraftClient client, HumanDelay delay) {
+    if (savedHotbarSlot == -1 || client.player == null) return;
+    if (System.currentTimeMillis() >= swapBackAtMs && delay.canAct(HumanDelay.ActionType.SWITCH_HOTBAR)) {
+      InvHelper.setSelectedSlot(client.player.getInventory(), savedHotbarSlot);
+      delay.markActed(HumanDelay.ActionType.SWITCH_HOTBAR);
+      savedHotbarSlot = -1;
+    }
+  }
+
+  private static Boolean resolveUpperHalf(BlockState s) {
+    if (s.contains(Properties.SLAB_TYPE)) {
+      SlabType t = s.get(Properties.SLAB_TYPE);
+      if (t == SlabType.TOP) return true;
+      if (t == SlabType.BOTTOM) return false;
+    }
+    return s.contains(Properties.BLOCK_HALF) ? (s.get(Properties.BLOCK_HALF) == BlockHalf.TOP) : null;
+  }
+
+  private static List<Direction> getAllowedSupportNeighbors(BlockState s) {
+    Block b = s.getBlock();
+    if (b instanceof HopperBlock && s.contains(HopperBlock.FACING)) {
+      Direction f = s.get(HopperBlock.FACING);
+      return (f == Direction.DOWN) ? List.of(Direction.DOWN, Direction.UP) : List.of(f);
+    }
+    if (b instanceof RodBlock && s.contains(Properties.FACING)) return List.of(s.get(Properties.FACING).getOpposite());
+    if (b instanceof WallTorchBlock && s.contains(Properties.HORIZONTAL_FACING)) return List.of(s.get(Properties.HORIZONTAL_FACING).getOpposite());
+    if (s.contains(Properties.AXIS)) {
+      return switch (s.get(Properties.AXIS)) {
+        case X -> List.of(Direction.WEST, Direction.EAST);
+        case Y -> List.of(Direction.DOWN, Direction.UP);
+        case Z -> List.of(Direction.NORTH, Direction.SOUTH);
+      };
+    }
+    return List.of(Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP);
+  }
+
+  private static boolean isSolidSupport(ClientWorld w, BlockPos p) { BlockState s = w.getBlockState(p); return !s.isAir() && !s.isReplaceable(); }
+
+  private static boolean touchesContainer(ClientWorld w, BlockPos pos) {
+    for (Direction d : Direction.values()) {
+      Block b = w.getBlockState(pos.offset(d)).getBlock();
+      if (b instanceof ChestBlock || b instanceof HopperBlock || b instanceof BarrelBlock
+        || b instanceof DispenserBlock || b instanceof FurnaceBlock || b instanceof CraftingTableBlock) return true;
+    }
+    return false;
+  }
+}
