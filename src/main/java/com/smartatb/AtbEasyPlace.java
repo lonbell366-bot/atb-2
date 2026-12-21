@@ -22,6 +22,7 @@ import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
@@ -38,11 +39,11 @@ public final class AtbEasyPlace {
   private static BuildEngine activeEngine = null;
 
   private static final double[][] UV_FULL = {
-    {0.50, 0.50}, {0.50, 0.86}, {0.76, 0.78}, {0.24, 0.78},
-    {0.78, 0.50}, {0.22, 0.50}, {0.76, 0.24}, {0.24, 0.24}, {0.50, 0.22}
+    {0.50, 0.50}, {0.50, 0.80}, {0.72, 0.72}, {0.28, 0.72},
+    {0.72, 0.50}, {0.28, 0.50}, {0.72, 0.28}, {0.28, 0.28}, {0.50, 0.22}
   };
-  private static final double[][] UV_TOP = {{0.50, 0.78}, {0.76, 0.80}, {0.24, 0.80}, {0.50, 0.86}};
-  private static final double[][] UV_BOT = {{0.50, 0.24}, {0.76, 0.22}, {0.24, 0.22}, {0.50, 0.16}};
+  private static final double[][] UV_TOP = {{0.50, 0.76}, {0.72, 0.78}, {0.28, 0.78}, {0.50, 0.82}};
+  private static final double[][] UV_BOT = {{0.50, 0.24}, {0.72, 0.22}, {0.28, 0.22}, {0.50, 0.18}};
 
   public record PlacementPlan(
     BlockPos targetPos, BlockPos supportPos, Direction supportFace, Vec3d hitPoint,
@@ -59,6 +60,38 @@ public final class AtbEasyPlace {
     activeEngine = engine;
   }
 
+  public static boolean shouldFakeSneakForHit(ClientPlayerEntity player, BlockHitResult hit) {
+    if (player == null || hit == null) return false;
+    MinecraftClient client = MinecraftClient.getInstance();
+    if (client == null || client.world == null) return false;
+    boolean botRunning = (activeEngine != null && activeEngine.isRunning());
+    if (!botRunning && !Config.get().easyPlaceEnabled) return false;
+    ItemStack main = player.getMainHandStack();
+    ItemStack off = player.getOffHandStack();
+    boolean holdingBlock = (main.getItem() instanceof BlockItem) || (off.getItem() instanceof BlockItem)
+      || main.isOf(Items.WATER_BUCKET) || main.isOf(Items.BUCKET);
+    if (!holdingBlock) return false;
+    return isInteractiveBlock(client.world, hit.getBlockPos());
+  }
+
+  public static boolean isInteractiveBlock(ClientWorld world, BlockPos pos) {
+    if (world == null || pos == null) return false;
+    BlockState st = world.getBlockState(pos);
+    try {
+      if (st.createScreenHandlerFactory(world, pos) != null) return true;
+    } catch (Throwable ignored) {}
+    Block b = st.getBlock();
+    return b instanceof CrafterBlock || b instanceof ChestBlock || b instanceof HopperBlock
+      || b instanceof BarrelBlock || b instanceof DispenserBlock || b instanceof AbstractFurnaceBlock
+      || b instanceof CraftingTableBlock || b instanceof TrapdoorBlock || b instanceof DoorBlock
+      || b instanceof FenceGateBlock || b instanceof ButtonBlock || b instanceof LeverBlock
+      || b instanceof RepeaterBlock || b instanceof ComparatorBlock || b instanceof NoteBlock
+      || b instanceof AnvilBlock || b instanceof ShulkerBoxBlock || b instanceof BrewingStandBlock
+      || b instanceof EnchantingTableBlock || b instanceof GrindstoneBlock || b instanceof StonecutterBlock
+      || b instanceof LoomBlock || b instanceof CartographyTableBlock || b instanceof SmithingTableBlock
+      || b instanceof BellBlock || b instanceof LecternBlock;
+  }
+
   public static boolean onBeforeInteractBlock(
     ClientPlayerInteractionManager im, ClientPlayerEntity player, Hand hand, BlockHitResult hit
   ) {
@@ -66,7 +99,7 @@ public final class AtbEasyPlace {
     MinecraftClient client = MinecraftClient.getInstance();
     if (client == null || client.world == null || client.getNetworkHandler() == null) return false;
     if (activeEngine != null && activeEngine.isRunning()) return false;
-    if (AtbSpoofPipeline.isBusy()) return true;
+    if (AtbSpoofPipeline.isBusy() || AtbSpoofPipeline.isCoolingDown()) return true;
 
     BlockPos hitPos = hit.getBlockPos();
     BlockState hitState = client.world.getBlockState(hitPos);
@@ -99,7 +132,7 @@ public final class AtbEasyPlace {
     ItemStack held = player.getStackInHand(hand);
     if (!(held.getItem() instanceof BlockItem)) return false;
 
-    if (AtbSpoofPipeline.isCurrentViewRobust(player, hand, held, hit, expected, 1.5f)) {
+    if (AtbSpoofPipeline.isCurrentViewRobust(player, hand, held, hit, expected, 2.0f)) {
       if (activeEngine != null) activeEngine.getEasyPlace().scheduleSwapBack(client, oldSlot);
       return false;
     }
@@ -112,7 +145,7 @@ public final class AtbEasyPlace {
     Runnable doneCb = (activeEngine != null)
       ? () -> activeEngine.getEasyPlace().scheduleSwapBack(client, oldSlot)
       : null;
-    AtbSpoofPipeline.enqueue(player, hand, hit, rot, false, true,
+    AtbSpoofPipeline.enqueue(player, hand, hit, rot, placePos, expected, false,
       activeEngine != null ? activeEngine.getDelay() : null, doneCb);
     return true;
   }
@@ -136,6 +169,10 @@ public final class AtbEasyPlace {
       return solveFluidPlacement(world, player, targetPos, existing, expected, maxReach);
     }
 
+    if (player.getBoundingBox().expand(0.02, 0.0, 0.02).intersects(new Box(targetPos))) {
+      return Optional.empty();
+    }
+
     if (expected.contains(Properties.SLAB_TYPE) && expected.get(Properties.SLAB_TYPE) == SlabType.DOUBLE
       && existing.getBlock() == expected.getBlock() && existing.contains(Properties.SLAB_TYPE)) {
       Direction face = (existing.get(Properties.SLAB_TYPE) == SlabType.BOTTOM) ? Direction.UP : Direction.DOWN;
@@ -148,7 +185,6 @@ public final class AtbEasyPlace {
     Boolean upper = resolveUpperHalf(expected);
     double[][] uvs = (upper == null) ? UV_FULL : (upper ? UV_TOP : UV_BOT);
     ThreadLocalRandom rng = ThreadLocalRandom.current();
-    boolean mustSneak = Config.get().sneakBeforePlace || touchesContainer(world, targetPos);
 
     for (Direction nDir : getAllowedSupportNeighbors(expected)) {
       BlockPos sup = targetPos.offset(nDir);
@@ -157,9 +193,10 @@ public final class AtbEasyPlace {
       if (upper != null && (face == Direction.UP || face == Direction.DOWN)
         && !((face == Direction.DOWN && upper) || (face == Direction.UP && !upper))) continue;
 
+      boolean mustSneak = Config.get().sneakBeforePlace || isInteractiveBlock(world, sup);
       for (double[] uv : uvs) {
-        double u = MathHelper.clamp(uv[0] + rng.nextDouble(-0.02, 0.02), 0.14, 0.86);
-        double v = MathHelper.clamp(uv[1] + rng.nextDouble(-0.02, 0.02), 0.14, 0.88);
+        double u = MathHelper.clamp(uv[0] + rng.nextDouble(-0.02, 0.02), 0.18, 0.82);
+        double v = MathHelper.clamp(uv[1] + rng.nextDouble(-0.02, 0.02), 0.18, 0.82);
         Vec3d pt = LegitRotator.facePoint(sup, face, u, v);
         if (eye.squaredDistanceTo(pt) > maxReach * maxReach) continue;
         if (hitsExactFace(world, player, eye, pt, sup, face, maxReach)) {
@@ -189,7 +226,7 @@ public final class AtbEasyPlace {
       Direction f = nDir.getOpposite();
       Vec3d pt = LegitRotator.facePoint(sup, f, 0.5, 0.5);
       if (eye.squaredDistanceTo(pt) <= maxReach * maxReach && hitsExactFace(world, player, eye, pt, sup, f, maxReach)) {
-        return Optional.of(new PlacementPlan(targetPos, sup, f, pt, touchesContainer(world, targetPos), true));
+        return Optional.of(new PlacementPlan(targetPos, sup, f, pt, isInteractiveBlock(world, sup), true));
       }
     }
     return Optional.empty();
@@ -209,7 +246,7 @@ public final class AtbEasyPlace {
     MinecraftClient client, BlockPos targetPos, BlockState expected, HumanDelay delay, AtbAutoTasks.InvPull invPull
   ) {
     if (!Config.get().easyPlaceEnabled || client.player == null || client.world == null || client.interactionManager == null) return false;
-    if (AtbSpoofPipeline.isBusy() || (invPull != null && invPull.isActive())) return false;
+    if (AtbSpoofPipeline.isBusy() || AtbSpoofPipeline.isCoolingDown() || (invPull != null && invPull.isActive())) return false;
 
     if (lockedManualPos != null && lockedManualState != null
       && !LayerPlanner.isMatch(client.world.getBlockState(lockedManualPos), lockedManualState)) {
@@ -231,6 +268,7 @@ public final class AtbEasyPlace {
       if (Config.get().easyPlaceAutoPullFromInventory) {
         if (invPull != null && invPull.startIfNeeded(client.player, needed, Config.get().buildHotbarSlot)) return false;
         if (!InvHelper.selectFromHotbar(client, needed, delay)) return false;
+        AtbSpoofPipeline.syncSlot(client);
       } else { clearManualLock(); return false; }
     }
 
@@ -247,16 +285,16 @@ public final class AtbEasyPlace {
         client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected
       );
       if (rot != null && !AtbSpoofPipeline.isCurrentViewRobust(
-        client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected, 1.5f
+        client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected, 2.0f
       )) {
-        AtbSpoofPipeline.enqueue(client.player, Hand.MAIN_HAND, hit, rot, false, true, delay,
+        AtbSpoofPipeline.enqueue(client.player, Hand.MAIN_HAND, hit, rot, targetPos, expected, false, delay,
           () -> scheduleSwapBack(client, oldSlot));
         clearManualLock();
         return true;
       }
     }
 
-    boolean ok = AtbMovement.placeHit(client, client.player, hit, plan.isFluidPlace(), delay);
+    boolean ok = AtbMovement.placeHit(client, client.player, hit, targetPos, expected, plan.isFluidPlace(), delay);
     clearManualLock();
     if (ok) scheduleSwapBack(client, oldSlot);
     return ok;
@@ -274,6 +312,7 @@ public final class AtbEasyPlace {
     if (savedHotbarSlot == -1 || client.player == null) return;
     if (System.currentTimeMillis() >= swapBackAtMs && delay.canAct(HumanDelay.ActionType.SWITCH_HOTBAR)) {
       InvHelper.setSelectedSlot(client.player.getInventory(), savedHotbarSlot);
+      AtbSpoofPipeline.syncSlot(client);
       delay.markActed(HumanDelay.ActionType.SWITCH_HOTBAR);
       savedHotbarSlot = -1;
     }
@@ -307,13 +346,4 @@ public final class AtbEasyPlace {
   }
 
   private static boolean isSolidSupport(ClientWorld w, BlockPos p) { BlockState s = w.getBlockState(p); return !s.isAir() && !s.isReplaceable(); }
-
-  private static boolean touchesContainer(ClientWorld w, BlockPos pos) {
-    for (Direction d : Direction.values()) {
-      Block b = w.getBlockState(pos.offset(d)).getBlock();
-      if (b instanceof ChestBlock || b instanceof HopperBlock || b instanceof BarrelBlock
-        || b instanceof DispenserBlock || b instanceof FurnaceBlock || b instanceof CraftingTableBlock) return true;
-    }
-    return false;
-  }
 }
