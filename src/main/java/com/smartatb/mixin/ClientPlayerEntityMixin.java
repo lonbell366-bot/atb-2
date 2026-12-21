@@ -16,6 +16,8 @@ public abstract class ClientPlayerEntityMixin {
   @Unique private boolean smartatb$spoofed;
   @Unique private float smartatb$savedYaw;
   @Unique private float smartatb$savedPitch;
+  @Unique private float smartatb$appliedYaw;
+  @Unique private float smartatb$appliedPitch;
   @Unique private boolean smartatb$nudgeToggle;
 
   @Inject(method = "sendMovementPackets", at = @At("HEAD"))
@@ -27,7 +29,7 @@ public abstract class ClientPlayerEntityMixin {
     ClientPlayerEntity self = (ClientPlayerEntity) (Object) this;
     MinecraftClient mc = MinecraftClient.getInstance();
     if (self.hasVehicle() || (mc != null && mc.getCameraEntity() != self)) {
-      AtbSpoofPipeline.onMovementPacketSent(false);
+      AtbSpoofPipeline.onMovementPacketSent(false, self.getYaw(), self.getPitch());
       return;
     }
 
@@ -35,10 +37,12 @@ public abstract class ClientPlayerEntityMixin {
     this.smartatb$savedPitch = self.getPitch();
 
     float alignedYaw = AtbSpoofPipeline.alignYawNear(this.smartatb$savedYaw, target.yaw());
-    float nudge = this.smartatb$nudgeToggle ? 0.03f : -0.03f;
+    float nudge = this.smartatb$nudgeToggle ? 0.04f : -0.04f;
     this.smartatb$nudgeToggle = !this.smartatb$nudgeToggle;
     float alignedPitch = MathHelper.clamp(target.pitch() + nudge, -89.4f, 89.4f);
 
+    this.smartatb$appliedYaw = alignedYaw;
+    this.smartatb$appliedPitch = alignedPitch;
     self.setYaw(alignedYaw);
     self.setPitch(alignedPitch);
     this.smartatb$spoofed = true;
@@ -46,11 +50,14 @@ public abstract class ClientPlayerEntityMixin {
 
   @Inject(method = "sendMovementPackets", at = @At("RETURN"))
   private void smartatb$afterMovementPackets(CallbackInfo ci) {
-    if (!this.smartatb$spoofed) return;
     ClientPlayerEntity self = (ClientPlayerEntity) (Object) this;
+    if (!this.smartatb$spoofed) {
+      AtbSpoofPipeline.recordServerRotation(self.getYaw(), self.getPitch());
+      return;
+    }
     self.setYaw(this.smartatb$savedYaw);
     self.setPitch(this.smartatb$savedPitch);
     this.smartatb$spoofed = false;
-    AtbSpoofPipeline.onMovementPacketSent(true);
+    AtbSpoofPipeline.onMovementPacketSent(true, this.smartatb$appliedYaw, this.smartatb$appliedPitch);
   }
 }
