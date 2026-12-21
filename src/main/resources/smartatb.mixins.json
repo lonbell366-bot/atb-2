@@ -6,7 +6,8 @@
   "client": [
     "BlockItemInvoker",
     "ClientPlayerEntityMixin",
-    "ClientPlayerInteractionManagerMixin"
+    "ClientPlayerInteractionManagerMixin",
+    "ClientPlayNetworkHandlerMixin"
   ],
   "injectors": {
     "defaultRequire": 1
