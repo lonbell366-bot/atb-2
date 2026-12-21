@@ -17,10 +17,10 @@ public final class AtbPathfinder {
     ClientWorld world, ClientPlayerEntity player, BlockPos start,
     BlockPos target, BlockState expected, boolean needsBreak, int buildLayerY
   ) {
-    double reach = Math.max(3.6, Config.get().closePlaceReach);
+    double reach = Math.max(4.0, Config.get().maxPlaceReach);
     boolean startOnTop = start.getY() >= buildLayerY + 1;
     if (startOnTop) {
-      List<BlockPos> onTop = search(world, player, start, target, expected, needsBreak, reach, buildLayerY + 1, buildLayerY, false, 2400);
+      List<BlockPos> onTop = search(world, player, start, target, expected, needsBreak, reach, buildLayerY + 1, buildLayerY, false, 2600);
       if (!onTop.isEmpty()) return onTop;
     }
 
@@ -73,7 +73,7 @@ public final class AtbPathfinder {
         }
       }
 
-      if (bestSpoofFallback != null && ++extraStepsAfterFallback >= 90) {
+      if (bestSpoofFallback != null && ++extraStepsAfterFallback >= 220) {
         return smoothPath(world, rebuild(bestSpoofFallback));
       }
 
