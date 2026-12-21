@@ -444,13 +444,7 @@ public final class AtbLitematica {
     }
 
     private static boolean matchesNonWaterProps(BlockState a, BlockState e) {
-      if (a.getBlock() != e.getBlock()) return false;
-      if (e.contains(Properties.FACING) && a.contains(Properties.FACING) && a.get(Properties.FACING) != e.get(Properties.FACING)) return false;
-      if (e.contains(Properties.HORIZONTAL_FACING) && a.contains(Properties.HORIZONTAL_FACING) && a.get(Properties.HORIZONTAL_FACING) != e.get(Properties.HORIZONTAL_FACING)) return false;
-      if (e.contains(Properties.SLAB_TYPE) && a.contains(Properties.SLAB_TYPE) && a.get(Properties.SLAB_TYPE) != e.get(Properties.SLAB_TYPE)) return false;
-      if (e.contains(Properties.BLOCK_HALF) && a.contains(Properties.BLOCK_HALF) && a.get(Properties.BLOCK_HALF) != e.get(Properties.BLOCK_HALF)) return false;
-      if (e.contains(Properties.AXIS) && a.contains(Properties.AXIS) && a.get(Properties.AXIS) != e.get(Properties.AXIS)) return false;
-      return true;
+      return AtbSpoofPipeline.matchesOrientation(a, e);
     }
 
     public static boolean isMatch(BlockState a, BlockState e) {
