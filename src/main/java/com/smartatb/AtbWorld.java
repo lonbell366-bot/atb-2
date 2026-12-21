@@ -164,7 +164,7 @@ public final class AtbWorld {
       pathIdx = AtbMovement.advancePathIndex(p, path, pathIdx);
       if (pathIdx >= path.size()) {
         AtbMovement.releaseMoveKeys(c);
-        if (loaded && AtbMovement.canPlaceNow(c, p, task, easyPlace)) {
+        if (loaded && AtbMovement.canPlaceAnyNow(c, p, task, easyPlace)) {
           enterAim();
         } else if (p.getBlockPos().getY() == task.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(task.pos()) <= 4.5) {
           peekMs = now; state = State.EDGE_PEEK;
@@ -199,7 +199,7 @@ public final class AtbWorld {
 
     private void handleEdgePeek(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (task == null) { state = State.SELECT; return; }
-      if (AtbMovement.canPlaceNow(c, p, task, easyPlace)) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
+      if (AtbMovement.canPlaceAnyNow(c, p, task, easyPlace)) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
       if (now - peekMs > 1100L) { AtbMovement.releaseMoveKeys(c); failTask(task.pos()); return; }
       AtbMovement.sneakEdgePeek(c, task.pos(), rotator);
     }
@@ -292,7 +292,7 @@ public final class AtbWorld {
         failTask(task.pos()); return;
       }
       if (Config.get().verifyServerBlockState) {
-        verifyMs = now + (AtbSpoofPipeline.isBusy() ? 200L : 0L);
+        verifyMs = now + (AtbSpoofPipeline.isBusy() ? 180L : 0L);
         state = State.VERIFYING;
       } else {
         doneTask();
@@ -363,6 +363,9 @@ public final class AtbWorld {
       pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
       moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
       if (path.isEmpty() || pathIdx >= path.size()) {
+        if (loaded && AtbMovement.canPlaceAnyNow(c, p, t, easyPlace)) {
+          AtbMovement.releaseMoveKeys(c); enterAim(); return;
+        }
         if (p.getBlockPos().getY() == t.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(t.pos()) <= 4.5) { peekMs = now; state = State.EDGE_PEEK; return; }
         AtbDiagnostics.warn("KHONG_DUONG", "Khong tim duoc cho dung dat: " + bName(t), t.pos());
         planner.defer(t.pos(), 8000L); task = null; state = State.SELECT;
