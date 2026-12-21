@@ -1,6 +1,7 @@
 package com.smartatb;
 
 import com.smartatb.AtbCore.HumanDelay;
+import com.smartatb.AtbLitematica.LayerPlanner;
 import com.smartatb.mixin.BlockItemInvoker;
 import net.minecraft.block.AbstractRailBlock;
 import net.minecraft.block.BlockState;
@@ -11,13 +12,13 @@ import net.minecraft.entity.Entity;
 import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemPlacementContext;
 import net.minecraft.item.ItemStack;
-import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.state.property.Properties;
 import net.minecraft.state.property.Property;
 import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
 import net.minecraft.util.StringIdentifiable;
 import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 
 import java.util.ArrayList;
@@ -33,6 +34,8 @@ public final class AtbSpoofPipeline {
 
   public record RotTarget(float yaw, float pitch) {}
 
+  public enum ConfirmOutcome { NONE, CONFIRMED, REVERTED, MISMATCH }
+
   private enum OrientationProfile { NONE, HORIZONTAL_4, FULL_6, ORIENTATION_12, ROTATION_16, GENERIC_FALLBACK }
 
   private static final class PendingPlace {
@@ -40,8 +43,9 @@ public final class AtbSpoofPipeline {
     final Hand hand;
     final BlockHitResult hit;
     final RotTarget rot;
+    final BlockPos targetPos;
+    final BlockState expectedState;
     final boolean isFluid;
-    final boolean refreshHeldSlot;
     final HumanDelay delay;
     final Runnable onFinished;
     boolean spoofVerified = false;
@@ -49,11 +53,12 @@ public final class AtbSpoofPipeline {
 
     PendingPlace(
       ClientPlayerEntity player, Hand hand, BlockHitResult hit, RotTarget rot,
-      boolean isFluid, boolean refreshHeldSlot, HumanDelay delay, Runnable onFinished
+      BlockPos targetPos, BlockState expectedState, boolean isFluid, HumanDelay delay, Runnable onFinished
     ) {
       this.player = player; this.hand = hand; this.hit = hit; this.rot = rot;
-      this.isFluid = isFluid; this.refreshHeldSlot = refreshHeldSlot;
-      this.delay = delay; this.onFinished = onFinished;
+      this.targetPos = targetPos != null ? targetPos.toImmutable() : null;
+      this.expectedState = expectedState;
+      this.isFluid = isFluid; this.delay = delay; this.onFinished = onFinished;
     }
   }
 
@@ -66,11 +71,59 @@ public final class AtbSpoofPipeline {
   private static PendingPlace pending = null;
   private static volatile boolean replaying = false;
 
+  private static volatile BlockPos trackedPos = null;
+  private static volatile BlockState trackedExpected = null;
+  private static volatile boolean trackedFluid = false;
+  private static volatile ConfirmOutcome lastOutcome = ConfirmOutcome.NONE;
+  private static volatile BlockState lastServerState = null;
+  private static volatile long cooldownUntilMs = 0L;
+
   private AtbSpoofPipeline() {}
 
   public static boolean isBusy() { return pending != null; }
   public static boolean isReplaying() { return replaying; }
-  public static void reset() { pending = null; replaying = false; }
+  public static boolean isCoolingDown() { return System.currentTimeMillis() < cooldownUntilMs; }
+  public static ConfirmOutcome getLastOutcome() { return lastOutcome; }
+  public static BlockState getLastServerState() { return lastServerState; }
+
+  public static void reset() {
+    pending = null;
+    replaying = false;
+    clearTracking();
+  }
+
+  public static void clearTracking() {
+    trackedPos = null;
+    trackedExpected = null;
+    trackedFluid = false;
+    lastOutcome = ConfirmOutcome.NONE;
+    lastServerState = null;
+  }
+
+  public static void trackPlacedBlock(BlockPos pos, BlockState expected, boolean isFluid) {
+    trackedPos = (pos != null) ? pos.toImmutable() : null;
+    trackedExpected = expected;
+    trackedFluid = isFluid;
+    lastOutcome = ConfirmOutcome.NONE;
+    lastServerState = null;
+  }
+
+  public static void onServerBlockUpdate(BlockPos pos, BlockState serverState) {
+    BlockPos tp = trackedPos;
+    BlockState exp = trackedExpected;
+    if (tp == null || exp == null || !tp.equals(pos)) return;
+
+    lastServerState = serverState;
+    if (LayerPlanner.isStepComplete(serverState, exp, trackedFluid)) {
+      lastOutcome = ConfirmOutcome.CONFIRMED;
+    } else if (serverState.isAir() || serverState.isReplaceable()) {
+      lastOutcome = ConfirmOutcome.REVERTED;
+      cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 260L);
+    } else {
+      lastOutcome = ConfirmOutcome.MISMATCH;
+      cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 200L);
+    }
+  }
 
   public static boolean needsOrientation(BlockState state) {
     return classify(state) != OrientationProfile.NONE;
@@ -111,9 +164,9 @@ public final class AtbSpoofPipeline {
 
   public static void enqueue(
     ClientPlayerEntity player, Hand hand, BlockHitResult hit, RotTarget rot,
-    boolean isFluid, boolean refreshHeldSlot, HumanDelay delay, Runnable onFinished
+    BlockPos targetPos, BlockState expectedState, boolean isFluid, HumanDelay delay, Runnable onFinished
   ) {
-    pending = new PendingPlace(player, hand, hit, rot, isFluid, refreshHeldSlot, delay, onFinished);
+    pending = new PendingPlace(player, hand, hit, rot, targetPos, expectedState, isFluid, delay, onFinished);
   }
 
   public static void onStartClientTick(MinecraftClient client) {
@@ -135,6 +188,10 @@ public final class AtbSpoofPipeline {
     }
 
     pending = null;
+    if (!p.isFluid && p.targetPos != null && !client.world.getBlockState(p.targetPos).isReplaceable()) {
+      return;
+    }
+
     ClientPlayerEntity player = client.player;
     Entity ent = player;
     float origYaw = player.getYaw(), origPitch = player.getPitch();
@@ -145,15 +202,9 @@ public final class AtbSpoofPipeline {
     AtbEasyPlace.internalPlacing = true;
     try {
       syncSlot(client);
-      if (p.refreshHeldSlot && p.hand == Hand.MAIN_HAND) {
-        int curSlot = player.getInventory().getSelectedSlot();
-        int altSlot = (curSlot == 0) ? 1 : 0;
-        client.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(altSlot));
-        client.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(curSlot));
-      }
 
       float sy = alignYawNear(origYaw, p.rot.yaw());
-      float sp = MathHelper.clamp(p.rot.pitch(), -89.5f, 89.5f);
+      float sp = MathHelper.clamp(p.rot.pitch(), -89.4f, 89.4f);
       player.setYaw(sy);
       player.setPitch(sp);
       ent.lastYaw = sy;
@@ -162,12 +213,18 @@ public final class AtbSpoofPipeline {
       player.lastHeadYaw = sy;
       player.bodyYaw = sy;
 
+      if (p.targetPos != null && p.expectedState != null) {
+        trackPlacedBlock(p.targetPos, p.expectedState, p.isFluid);
+      }
+
       ActionResult res = client.interactionManager.interactBlock(player, p.hand, p.hit);
       if (p.isFluid && !res.isAccepted()) {
         res = client.interactionManager.interactItem(player, p.hand);
       }
       if (res.isAccepted()) {
         player.swingHand(p.hand);
+      } else {
+        cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 200L);
       }
       if (p.delay != null) p.delay.markActed(HumanDelay.ActionType.PLACE_BLOCK);
       if (p.onFinished != null) p.onFinished.run();
@@ -252,7 +309,7 @@ public final class AtbSpoofPipeline {
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, BlockState expected
   ) {
     float curYaw = player.getYaw(), curPitch = player.getPitch();
-    float margin = 1.5f;
+    float margin = 2.0f;
     OrientationProfile prof = classify(expected);
 
     if (isRobustMatch(player, hand, stack, hit, expected, curYaw, curPitch, margin)) {
@@ -317,6 +374,7 @@ public final class AtbSpoofPipeline {
         for (float y : CARDINAL_YAWS) {
           float ay = alignYawNear(curYaw, y);
           list.add(new RotTarget(ay, 0f));
+          list.add(new RotTarget(ay, clampP));
           list.add(new RotTarget(ay, -89f));
           list.add(new RotTarget(ay, 89f));
         }
