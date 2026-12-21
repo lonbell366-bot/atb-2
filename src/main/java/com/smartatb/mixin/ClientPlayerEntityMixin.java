@@ -16,8 +16,7 @@ public abstract class ClientPlayerEntityMixin {
   @Unique private boolean smartatb$spoofed;
   @Unique private float smartatb$savedYaw;
   @Unique private float smartatb$savedPitch;
-  @Unique private float smartatb$lastSentYaw = Float.NaN;
-  @Unique private float smartatb$lastSentPitch = Float.NaN;
+  @Unique private boolean smartatb$nudgeToggle;
 
   @Inject(method = "sendMovementPackets", at = @At("HEAD"))
   private void smartatb$beforeMovementPackets(CallbackInfo ci) {
@@ -27,19 +26,18 @@ public abstract class ClientPlayerEntityMixin {
 
     ClientPlayerEntity self = (ClientPlayerEntity) (Object) this;
     MinecraftClient mc = MinecraftClient.getInstance();
-    if (self.hasVehicle() || (mc != null && mc.getCameraEntity() != self)) return;
+    if (self.hasVehicle() || (mc != null && mc.getCameraEntity() != self)) {
+      AtbSpoofPipeline.onMovementPacketSent(false);
+      return;
+    }
 
     this.smartatb$savedYaw = self.getYaw();
     this.smartatb$savedPitch = self.getPitch();
 
     float alignedYaw = AtbSpoofPipeline.alignYawNear(this.smartatb$savedYaw, target.yaw());
-    float alignedPitch = MathHelper.clamp(target.pitch(), -89.5f, 89.5f);
-
-    if (!Float.isNaN(this.smartatb$lastSentPitch)
-      && Math.abs(alignedYaw - this.smartatb$lastSentYaw) < 1e-4f
-      && Math.abs(alignedPitch - this.smartatb$lastSentPitch) < 1e-4f) {
-      alignedPitch = (alignedPitch > 0f) ? (alignedPitch - 0.02f) : (alignedPitch + 0.02f);
-    }
+    float nudge = this.smartatb$nudgeToggle ? 0.03f : -0.03f;
+    this.smartatb$nudgeToggle = !this.smartatb$nudgeToggle;
+    float alignedPitch = MathHelper.clamp(target.pitch() + nudge, -89.4f, 89.4f);
 
     self.setYaw(alignedYaw);
     self.setPitch(alignedPitch);
@@ -48,14 +46,8 @@ public abstract class ClientPlayerEntityMixin {
 
   @Inject(method = "sendMovementPackets", at = @At("RETURN"))
   private void smartatb$afterMovementPackets(CallbackInfo ci) {
+    if (!this.smartatb$spoofed) return;
     ClientPlayerEntity self = (ClientPlayerEntity) (Object) this;
-    if (!this.smartatb$spoofed) {
-      this.smartatb$lastSentYaw = self.getYaw();
-      this.smartatb$lastSentPitch = self.getPitch();
-      return;
-    }
-    this.smartatb$lastSentYaw = self.getYaw();
-    this.smartatb$lastSentPitch = self.getPitch();
     self.setYaw(this.smartatb$savedYaw);
     self.setPitch(this.smartatb$savedPitch);
     this.smartatb$spoofed = false;
