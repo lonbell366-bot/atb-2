@@ -56,7 +56,7 @@ public final class AtbMovement {
     BlockState act = client.world.getBlockState(t.pos());
     boolean isFluid = LayerPlanner.needsWaterBucketAction(act, t.expected())
       || LayerPlanner.needsDryBucketAction(act, t.expected());
-    if (!isFluid && !t.needsBreak() && player.getBoundingBox().intersects(new Box(t.pos()))) {
+    if (!isFluid && !t.needsBreak() && player.getBoundingBox().expand(0.02, 0.0, 0.02).intersects(new Box(t.pos()))) {
       return false;
     }
     double reach = Math.max(3.6, Config.get().closePlaceReach);
@@ -112,23 +112,20 @@ public final class AtbMovement {
   ) {
     double rayReach = Math.max(4.4, Config.get().maxPlaceReach);
     BlockHitResult hit = rotator.verifyLegitRaycast(c, plan.supportPos(), plan.supportFace(), rayReach);
-    if (hit == null) {
-      if (!Config.get().allowSpoofFacing) return false;
-      hit = new BlockHitResult(plan.hitPoint(), plan.supportFace(), plan.supportPos(), false);
-    }
+    if (hit == null) return false;
 
     boolean needsDir = !plan.isFluidPlace() && AtbSpoofPipeline.needsOrientation(expected);
     if (Config.get().allowSpoofFacing && needsDir) {
-      if (!AtbSpoofPipeline.isCurrentViewRobust(p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 1.5f)) {
+      if (!AtbSpoofPipeline.isCurrentViewRobust(p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 2.0f)) {
         AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(
           p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected
         );
         if (rot == null) return false;
-        AtbSpoofPipeline.enqueue(p, Hand.MAIN_HAND, hit, rot, false, true, delay, null);
+        AtbSpoofPipeline.enqueue(p, Hand.MAIN_HAND, hit, rot, plan.targetPos(), expected, false, delay, null);
         return true;
       }
     }
-    return placeHit(c, p, hit, plan.isFluidPlace(), delay);
+    return placeHit(c, p, hit, plan.targetPos(), expected, plan.isFluidPlace(), delay);
   }
 
   public static void syncGhostBlock(MinecraftClient client, BlockPos pos) {
@@ -340,11 +337,17 @@ public final class AtbMovement {
     return stack.getEnchantments().getEnchantments().stream().anyMatch(e -> e.matchesKey(Enchantments.SILK_TOUCH));
   }
 
-  public static boolean placeHit(MinecraftClient client, ClientPlayerEntity player, BlockHitResult hit, boolean isFluid, HumanDelay delay) {
+  public static boolean placeHit(
+    MinecraftClient client, ClientPlayerEntity player, BlockHitResult hit,
+    BlockPos targetPos, BlockState expected, boolean isFluid, HumanDelay delay
+  ) {
     ActionResult res;
     AtbEasyPlace.internalPlacing = true;
     try {
       AtbSpoofPipeline.syncSlot(client);
+      if (targetPos != null && expected != null) {
+        AtbSpoofPipeline.trackPlacedBlock(targetPos, expected, isFluid);
+      }
       if (isFluid) {
         res = client.interactionManager.interactItem(player, Hand.MAIN_HAND);
       } else {
@@ -362,8 +365,10 @@ public final class AtbMovement {
     if (s.isAir()) return "Server chan/Air";
     String base = s.getBlock().getName().getString();
     if (s.contains(Properties.WATERLOGGED)) base += "(wl=" + s.get(Properties.WATERLOGGED) + ")";
+    if (s.contains(Properties.ORIENTATION)) return base + " ori=" + s.get(Properties.ORIENTATION).asString();
     if (s.contains(Properties.FACING)) return base + " facing=" + s.get(Properties.FACING).asString();
     if (s.contains(Properties.HORIZONTAL_FACING)) return base + " facing=" + s.get(Properties.HORIZONTAL_FACING).asString();
+    if (s.contains(Properties.HOPPER_FACING)) return base + " facing=" + s.get(Properties.HOPPER_FACING).asString();
     return base;
   }
 
