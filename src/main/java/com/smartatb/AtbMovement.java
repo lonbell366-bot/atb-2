@@ -115,8 +115,9 @@ public final class AtbMovement {
     if (hit == null) return false;
 
     boolean needsDir = !plan.isFluidPlace() && AtbSpoofPipeline.needsOrientation(expected);
-    if (Config.get().allowSpoofFacing && needsDir) {
-      if (!AtbSpoofPipeline.isCurrentViewRobust(p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 2.0f)) {
+    if (needsDir) {
+      if (!AtbSpoofPipeline.isServerViewRobust(p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 4.0f)) {
+        if (!Config.get().allowSpoofFacing) return false;
         AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(
           p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected
         );
@@ -152,6 +153,7 @@ public final class AtbMovement {
       if (dCur < 0.58 && dyCur <= 1.0) { idx++; continue; }
       if (idx + 1 < path.size()) {
         BlockPos nxt = path.get(idx + 1);
+        if (cur.getSquaredDistance(nxt) > 2.5) break;
         double dNxt = Math.hypot(p.getX() - (nxt.getX() + 0.5), p.getZ() - (nxt.getZ() + 0.5));
         if (nxt.getY() == cur.getY() && dyCur <= 0.6 && dNxt < dCur) { idx++; continue; }
       }
@@ -175,13 +177,16 @@ public final class AtbMovement {
     float yawDiff = steerYawSmoothGcd(c, p, desiredYaw, 30.0f);
     levelPitchWhileWalking(c, p, 14.0f);
 
-    releaseSideKeys(c);
-    boolean walkForward = yawDiff < 62.0f;
-    c.options.forwardKey.setPressed(walkForward);
-
     int playerY = p.getBlockPos().getY();
     boolean goingUp = node.getY() > playerY, goingDown = node.getY() < playerY;
     boolean nextGoingDown = (pathIdx + 1 < path.size()) && path.get(pathIdx + 1).getY() < playerY;
+    boolean isGapJump = (node.getY() == playerY) && dist > 1.35
+      && isAirFloor(c, p.getX() + (dx / dist) * 0.65, p.getY() - 0.25, p.getZ() + (dz / dist) * 0.65);
+
+    releaseSideKeys(c);
+    boolean walkForward = yawDiff < (isGapJump ? 28.0f : 62.0f);
+    c.options.forwardKey.setPressed(walkForward);
+
     boolean inWater = p.isTouchingWater();
     boolean onIce = isStandingOnIce(c, p);
     long now = System.currentTimeMillis();
@@ -193,49 +198,24 @@ public final class AtbMovement {
     } else if (jumpHoldTicks > 0) {
       jumpHoldTicks--;
       c.options.jumpKey.setPressed(jumpHoldTicks > 0);
-    } else if (walkForward && p.isOnGround() && ((goingUp && dist <= 1.25) || (p.horizontalCollision && !goingDown))) {
+    } else if (walkForward && p.isOnGround() && (
+      (isGapJump && isAirFloor(c, p.getX() + (dx / dist) * 0.42, p.getY() - 0.25, p.getZ() + (dz / dist) * 0.42))
+        || (goingUp && dist <= 1.25)
+        || (p.horizontalCollision && !goingDown)
+    )) {
       setSneak(c, false);
       c.options.jumpKey.setPressed(true);
       jumpHoldTicks = 2;
-      noSneakUntilMs = now + 480L;
+      noSneakUntilMs = now + 520L;
     } else {
       c.options.jumpKey.setPressed(false);
     }
 
-    if (inWater || !p.isOnGround() || goingUp || goingDown || nextGoingDown || now < noSneakUntilMs) {
+    if (inWater || !p.isOnGround() || goingUp || goingDown || nextGoingDown || isGapJump || now < noSneakUntilMs) {
       setSneak(c, false);
     } else {
       boolean nearLedge = Config.get().safeWalk && isMovingTowardAnyLedge(c, p, dx / dist, dz / dist);
       setSneak(c, nearLedge || (onIce && dist < 1.1));
-    }
-  }
-
-  public static void climbOntoBlock(MinecraftClient c, BlockPos blockPos, LegitRotator rotator) {
-    ClientPlayerEntity p = c.player;
-    if (p == null || blockPos == null) return;
-    rotator.cancel();
-    c.options.sprintKey.setPressed(false);
-    setSneak(c, false);
-    releaseSideKeys(c);
-
-    double dx = (blockPos.getX() + 0.5) - p.getX(), dz = (blockPos.getZ() + 0.5) - p.getZ();
-    double dist = Math.hypot(dx, dz);
-    float yawDiff = steerYawSmoothGcd(c, p, (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0), 30.0f);
-
-    boolean walkForward = yawDiff < 55.0f;
-    c.options.forwardKey.setPressed(walkForward);
-
-    if (p.isTouchingWater()) {
-      c.options.jumpKey.setPressed(true);
-    } else if (jumpHoldTicks > 0) {
-      jumpHoldTicks--;
-      c.options.jumpKey.setPressed(jumpHoldTicks > 0);
-    } else if (walkForward && p.isOnGround() && (dist <= 1.25 || p.horizontalCollision)) {
-      c.options.jumpKey.setPressed(true);
-      jumpHoldTicks = 2;
-      noSneakUntilMs = System.currentTimeMillis() + 480L;
-    } else {
-      c.options.jumpKey.setPressed(false);
     }
   }
 
