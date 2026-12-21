@@ -12,6 +12,7 @@ import net.minecraft.entity.Entity;
 import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemPlacementContext;
 import net.minecraft.item.ItemStack;
+import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.state.property.Properties;
 import net.minecraft.state.property.Property;
 import net.minecraft.util.ActionResult;
@@ -36,7 +37,6 @@ public final class AtbSpoofPipeline {
 
   public enum ConfirmOutcome { NONE, CONFIRMED, REVERTED, MISMATCH }
 
-  private enum Stage { WAIT_SEND, READY_PLACE, HOLD_ONE_TICK }
   private enum OrientationProfile { NONE, HORIZONTAL_4, FULL_6, ORIENTATION_12, ROTATION_16, GENERIC_FALLBACK }
 
   private static final class PendingPlace {
@@ -47,19 +47,22 @@ public final class AtbSpoofPipeline {
     final BlockPos targetPos;
     final BlockState expectedState;
     final boolean isFluid;
+    final boolean refreshHeldSlot;
     final HumanDelay delay;
     final Runnable onFinished;
-    Stage stage = Stage.WAIT_SEND;
+    boolean spoofVerified = false;
     int waitTicks = 0;
 
     PendingPlace(
       ClientPlayerEntity player, Hand hand, BlockHitResult hit, RotTarget rot,
-      BlockPos targetPos, BlockState expectedState, boolean isFluid, HumanDelay delay, Runnable onFinished
+      BlockPos targetPos, BlockState expectedState, boolean isFluid, boolean refreshHeldSlot,
+      HumanDelay delay, Runnable onFinished
     ) {
       this.player = player; this.hand = hand; this.hit = hit; this.rot = rot;
       this.targetPos = targetPos != null ? targetPos.toImmutable() : null;
       this.expectedState = expectedState;
-      this.isFluid = isFluid; this.delay = delay; this.onFinished = onFinished;
+      this.isFluid = isFluid; this.refreshHeldSlot = refreshHeldSlot;
+      this.delay = delay; this.onFinished = onFinished;
     }
   }
 
@@ -153,8 +156,7 @@ public final class AtbSpoofPipeline {
 
   public static RotTarget peekSpoofRotation() {
     PendingPlace p = pending;
-    if (p == null) return null;
-    return (p.stage == Stage.WAIT_SEND || p.stage == Stage.HOLD_ONE_TICK) ? p.rot : null;
+    return (p != null && !p.spoofVerified) ? p.rot : null;
   }
 
   public static void onMovementPacketSent(boolean verified, float sentYaw, float sentPitch) {
@@ -164,13 +166,8 @@ public final class AtbSpoofPipeline {
     }
     PendingPlace p = pending;
     if (p == null) return;
-
-    if (p.stage == Stage.HOLD_ONE_TICK) {
-      pending = null;
-      return;
-    }
     if (verified) {
-      p.stage = Stage.READY_PLACE;
+      p.spoofVerified = true;
     } else if (++p.waitTicks > 5) {
       pending = null;
       AtbDiagnostics.warn("SPOOF_TIMEOUT", "Khong gui duoc goi tin xoay len server", p.hit.getBlockPos());
@@ -183,9 +180,10 @@ public final class AtbSpoofPipeline {
 
   public static void enqueue(
     ClientPlayerEntity player, Hand hand, BlockHitResult hit, RotTarget rot,
-    BlockPos targetPos, BlockState expectedState, boolean isFluid, HumanDelay delay, Runnable onFinished
+    BlockPos targetPos, BlockState expectedState, boolean isFluid, boolean refreshHeldSlot,
+    HumanDelay delay, Runnable onFinished
   ) {
-    pending = new PendingPlace(player, hand, hit, rot, targetPos, expectedState, isFluid, delay, onFinished);
+    pending = new PendingPlace(player, hand, hit, rot, targetPos, expectedState, isFluid, refreshHeldSlot, delay, onFinished);
   }
 
   public static void onStartClientTick(MinecraftClient client) {
@@ -198,12 +196,7 @@ public final class AtbSpoofPipeline {
       return;
     }
 
-    if (p.stage == Stage.HOLD_ONE_TICK) {
-      if (++p.waitTicks > 3) pending = null;
-      return;
-    }
-
-    if (p.stage != Stage.READY_PLACE) {
+    if (!p.spoofVerified) {
       if (++p.waitTicks > 6) {
         pending = null;
         AtbDiagnostics.warn("SPOOF_TIMEOUT", "Het thoi gian cho dong bo goc xoay EasyPlace", p.hit.getBlockPos());
@@ -211,8 +204,8 @@ public final class AtbSpoofPipeline {
       return;
     }
 
+    pending = null;
     if (!p.isFluid && p.targetPos != null && !client.world.getBlockState(p.targetPos).isReplaceable()) {
-      pending = null;
       return;
     }
 
@@ -226,6 +219,12 @@ public final class AtbSpoofPipeline {
     AtbEasyPlace.internalPlacing = true;
     try {
       syncSlot(client);
+      if (p.refreshHeldSlot && p.hand == Hand.MAIN_HAND) {
+        int curSlot = player.getInventory().getSelectedSlot();
+        int altSlot = (curSlot == 0) ? 1 : 0;
+        client.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(altSlot));
+        client.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(curSlot));
+      }
 
       float sy = alignYawNear(origYaw, p.rot.yaw());
       float sp = MathHelper.clamp(p.rot.pitch(), -89.4f, 89.4f);
@@ -247,10 +246,7 @@ public final class AtbSpoofPipeline {
       }
       if (res.isAccepted()) {
         player.swingHand(p.hand);
-        p.stage = Stage.HOLD_ONE_TICK;
-        p.waitTicks = 0;
       } else {
-        pending = null;
         cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 200L);
       }
       if (p.delay != null) p.delay.markActed(HumanDelay.ActionType.PLACE_BLOCK);
@@ -267,7 +263,6 @@ public final class AtbSpoofPipeline {
       replaying = false;
     }
   }
-
   public static BlockState simulate(
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, float testYaw, float testPitch
   ) {
@@ -351,7 +346,7 @@ public final class AtbSpoofPipeline {
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, BlockState expected
   ) {
     float curYaw = player.getYaw(), curPitch = player.getPitch();
-    float margin = 3.0f;
+    float margin = 2.0f;
     OrientationProfile prof = classify(expected);
 
     if (isRobustMatch(player, hand, stack, hit, expected, curYaw, curPitch, margin)) {
@@ -454,8 +449,6 @@ public final class AtbSpoofPipeline {
     return matchesOrientation(simulate(player, hand, stack, hit, yaw - margin, pitch), expected)
       && matchesOrientation(simulate(player, hand, stack, hit, yaw + margin, pitch), expected)
       && matchesOrientation(simulate(player, hand, stack, hit, yaw, pUp), expected)
-      && matchesOrientation(simulate(player, hand, stack, hit, yaw, pDn), expected)
-      && matchesOrientation(simulate(player, hand, stack, hit, yaw - margin, pUp), expected)
-      && matchesOrientation(simulate(player, hand, stack, hit, yaw + margin, pDn), expected);
+      && matchesOrientation(simulate(player, hand, stack, hit, yaw, pDn), expected);
   }
 }
