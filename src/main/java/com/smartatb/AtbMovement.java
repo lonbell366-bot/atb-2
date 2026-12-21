@@ -29,6 +29,7 @@ import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 
 import java.util.List;
+import java.util.Optional;
 
 public final class AtbMovement {
 
@@ -53,18 +54,32 @@ public final class AtbMovement {
   public static boolean canPlaceNow(
     MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace
   ) {
+    return checkCanPlace(client, player, t, easyPlace, false);
+  }
+
+  public static boolean canPlaceAnyNow(
+    MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace
+  ) {
+    return checkCanPlace(client, player, t, easyPlace, true);
+  }
+
+  private static boolean checkCanPlace(
+    MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace, boolean allowSpoof
+  ) {
     BlockState act = client.world.getBlockState(t.pos());
     boolean isFluid = LayerPlanner.needsWaterBucketAction(act, t.expected())
       || LayerPlanner.needsDryBucketAction(act, t.expected());
     if (!isFluid && !t.needsBreak() && player.getBoundingBox().expand(0.02, 0.0, 0.02).intersects(new Box(t.pos()))) {
       return false;
     }
-    double reach = Math.max(3.6, Config.get().closePlaceReach);
+    double reach = allowSpoof ? Math.max(4.2, Config.get().maxPlaceReach) : Math.max(4.0, Config.get().maxPlaceReach);
     if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(t.pos())) > reach * reach) return false;
     if (t.needsBreak()) {
       return findVisibleBreakHit(client, player, t.pos(), reach) != null;
     }
-    return easyPlace.solvePlacement(client.world, player, t.pos(), t.expected(), reach).isPresent();
+    Optional<AtbEasyPlace.PlacementPlan> opt = easyPlace.solvePlacement(client.world, player, t.pos(), t.expected(), reach);
+    if (opt.isEmpty()) return false;
+    return allowSpoof || !opt.get().needsSpoof();
   }
 
   public static BlockHitResult findVisibleBreakHit(MinecraftClient c, ClientPlayerEntity p, BlockPos targetPos, double maxReach) {
@@ -116,13 +131,13 @@ public final class AtbMovement {
 
     boolean needsDir = !plan.isFluidPlace() && AtbSpoofPipeline.needsOrientation(expected);
     if (needsDir) {
-      if (!AtbSpoofPipeline.isServerViewRobust(p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 4.0f)) {
+      if (!AtbSpoofPipeline.isServerViewRobust(p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 3.5f)) {
         if (!Config.get().allowSpoofFacing) return false;
         AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(
           p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected
         );
         if (rot == null) return false;
-        AtbSpoofPipeline.enqueue(p, Hand.MAIN_HAND, hit, rot, plan.targetPos(), expected, false, delay, null);
+        AtbSpoofPipeline.enqueue(p, Hand.MAIN_HAND, hit, rot, plan.targetPos(), expected, false, true, delay, null);
         return true;
       }
     }
