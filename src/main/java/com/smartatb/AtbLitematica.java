@@ -160,9 +160,12 @@ public final class AtbLitematica {
     private final Map<BlockPos, Long> deferred = new HashMap<>();
     private int currentY = 0, maxY = 0;
     private String loadedName = "Chua load";
+    private BlockPos lastDonePos = null;
+    private Block lastDoneBlock = null;
 
     public void load(String name, Map<BlockPos, BlockState> blocks) {
       layers.clear(); map.clear(); failCounts.clear(); deferred.clear();
+      lastDonePos = null; lastDoneBlock = null;
       map.putAll(blocks); loadedName = name;
       for (BlockPos p : blocks.keySet()) {
         layers.computeIfAbsent(p.getY(), k -> new PosList()).add(p);
@@ -176,6 +179,13 @@ public final class AtbLitematica {
     public boolean isLoaded() { return !map.isEmpty(); }
     public String getLoadedName() { return loadedName; }
     public BlockState getExpected(BlockPos pos) { return map.get(pos); }
+
+    public void recordSuccess(BlockPos pos, BlockState state) {
+      failCounts.remove(pos);
+      deferred.remove(pos);
+      lastDonePos = pos;
+      lastDoneBlock = (state != null) ? state.getBlock() : null;
+    }
 
     private List<BlockPos> currentLayerList() {
       PosList l = layers.get(currentY);
@@ -205,38 +215,6 @@ public final class AtbLitematica {
       return expected.contains(Properties.WATERLOGGED) && !expected.get(Properties.WATERLOGGED)
         && actual != null && actual.getBlock() == expected.getBlock()
         && actual.contains(Properties.WATERLOGGED) && actual.get(Properties.WATERLOGGED);
-    }
-
-    public Optional<BlockPos> findNearestPlacedStandBlock(ClientWorld world, BlockPos playerPos) {
-      BlockPos best = null; double bestD2 = Double.MAX_VALUE;
-      for (BlockPos p : currentLayerList()) {
-        if (!world.isChunkLoaded(p.getX() >> 4, p.getZ() >> 4)) continue;
-        BlockState act = world.getBlockState(p);
-        if (act.isAir() || act.getCollisionShape(world, p).isEmpty()) continue;
-        if (!world.getBlockState(p.up()).getCollisionShape(world, p.up()).isEmpty()) continue;
-        if (!world.getBlockState(p.up(2)).getCollisionShape(world, p.up(2)).isEmpty()) continue;
-        double d2 = p.getSquaredDistance(playerPos);
-        if (d2 < bestD2) { bestD2 = d2; best = p; }
-      }
-      return Optional.ofNullable(best);
-    }
-
-    public Optional<Task> findNearestStepUpTask(ClientWorld world, BlockPos playerPos, PlayerInventory inv) {
-      long now = System.currentTimeMillis();
-      Task best = null; double bestScore = Double.MAX_VALUE;
-      for (BlockPos p : currentLayerList()) {
-        if (!world.isChunkLoaded(p.getX() >> 4, p.getZ() >> 4)) continue;
-        BlockState exp = map.get(p), act = world.getBlockState(p);
-        if (isMatch(act, exp) || classify(exp, act) != Phase.MAIN || p.equals(playerPos) || p.equals(playerPos.up())) continue;
-        if (needsWaterBucketAction(act, exp) || needsDryBucketAction(act, exp)) continue;
-        Item item = getRequiredItem(exp, act);
-        if (item == Items.AIR || !InvHelper.hasItemAnywhere(inv, item)) continue;
-        boolean needsBreak = !act.isAir() && !act.isReplaceable();
-        if (!needsBreak && !hasAnySupportNeighbor(world, p)) continue;
-        double sc = Math.sqrt(p.getSquaredDistance(playerPos)) + (deferred.getOrDefault(p, 0L) > now ? 15.0 : 0.0);
-        if (sc < bestScore) { bestScore = sc; best = new Task(p, exp, Phase.MAIN, needsBreak); }
-      }
-      return Optional.ofNullable(best);
     }
 
     public Item findPriorityMissingItem(
@@ -329,6 +307,20 @@ public final class AtbLitematica {
       return rem;
     }
 
+    private double scoreTask(Task t, BlockPos playerPos, boolean close) {
+      double dist = Math.sqrt(t.pos.getSquaredDistance(playerPos));
+      double score = dist + failCounts.getOrDefault(t.pos, 0) * 10.0;
+      if (t.needsBreak && close) score -= 2.5;
+      if (lastDonePos != null) {
+        int man = Math.abs(t.pos.getX() - lastDonePos.getX()) + Math.abs(t.pos.getZ() - lastDonePos.getZ());
+        if (man <= 1) score -= 5.5;
+        else if (man <= 2) score -= 3.0;
+        else if (t.pos.getX() == lastDonePos.getX() || t.pos.getZ() == lastDonePos.getZ()) score -= 1.8;
+      }
+      if (lastDoneBlock != null && t.expected.getBlock() == lastDoneBlock) score -= 2.0;
+      return score;
+    }
+
     public Optional<Task> selectNext(MinecraftClient client, ClientPlayerEntity player, AtbEasyPlace easyPlace) {
       ClientWorld world = client.world;
       PlayerInventory inv = player.getInventory();
@@ -387,6 +379,7 @@ public final class AtbLitematica {
         }
         if (!unfinished) {
           failCounts.clear(); deferred.clear();
+          lastDonePos = null; lastDoneBlock = null;
           Integer nextKey = layers.higherKey(currentY);
           if (nextKey == null) { currentY = maxY + 1; break; }
           currentY = nextKey;
@@ -394,13 +387,13 @@ public final class AtbLitematica {
         }
         if (!closeReady.isEmpty()) {
           int minP = closeReady.stream().mapToInt(t -> t.phase.prio).min().orElse(0);
-          return closeReady.stream().filter(t -> t.phase.prio == minP).min(Comparator.comparingDouble(t -> t.pos.getSquaredDistance(playerPos)));
+          return closeReady.stream().filter(t -> t.phase.prio == minP)
+            .min(Comparator.comparingDouble(t -> scoreTask(t, playerPos, true)));
         }
         if (!walkReady.isEmpty()) {
           int minP = walkReady.stream().mapToInt(t -> t.phase.prio).min().orElse(0);
-          return walkReady.stream().filter(t -> t.phase.prio == minP).min(Comparator.comparingDouble(t ->
-            Math.sqrt(t.pos.getSquaredDistance(playerPos)) + failCounts.getOrDefault(t.pos, 0) * 6.0
-          ));
+          return walkReady.stream().filter(t -> t.phase.prio == minP)
+            .min(Comparator.comparingDouble(t -> scoreTask(t, playerPos, false)));
         }
         if (!walkDelayed.isEmpty()) {
           int minP = walkDelayed.stream().mapToInt(t -> t.phase.prio).min().orElse(0);
@@ -457,7 +450,7 @@ public final class AtbLitematica {
     }
 
     public void defer(BlockPos pos, long ms) { deferred.put(pos, System.currentTimeMillis() + ms); }
-    public void recordFail(BlockPos pos) { defer(pos, Math.min(6000L, 1200L * failCounts.merge(pos, 1, Integer::sum))); }
+    public void recordFail(BlockPos pos) { defer(pos, Math.min(8000L, 1500L * failCounts.merge(pos, 1, Integer::sum))); }
     public void clearFail(BlockPos pos) { failCounts.remove(pos); deferred.remove(pos); }
     public int getCurrentY() { return currentY; }
     public int getMaxY() { return maxY; }
