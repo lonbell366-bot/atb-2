@@ -79,7 +79,7 @@ public final class AtbWorld {
         return;
       }
       running = true; task = null; plan = null; climbTargetPos = null; climbAfterPlace = false;
-      climbRetryMs = 0L; AtbDiagnostics.onSessionStart();
+      climbRetryMs = 0L; AtbSpoofPipeline.reset(); AtbDiagnostics.onSessionStart();
       state = State.SELECT; status = "Dang xay...";
     }
 
@@ -121,6 +121,7 @@ public final class AtbWorld {
     }
 
     private void handleSelect(MinecraftClient c, ClientPlayerEntity p, long now) {
+      if (AtbSpoofPipeline.isCoolingDown()) return;
       int y = planner.getCurrentY();
 
       Item priorityMiss = planner.findPriorityMissingItem(c.world, p.getBlockPos(), p.getInventory(), orderRestock::isOnCooldown);
@@ -315,6 +316,7 @@ public final class AtbWorld {
 
     private void handleActing(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (rotator.isRotating() || task == null || plan == null || !AtbMovement.isPlayerStopped(p)) return;
+      if (AtbSpoofPipeline.isCoolingDown()) return;
       if (++postRotTicks < 2 || !delay.canAct(HumanDelay.ActionType.PLACE_BLOCK)) return;
 
       BlockState act = c.world.getBlockState(task.pos());
@@ -322,14 +324,16 @@ public final class AtbWorld {
       Item need = LayerPlanner.getRequiredItem(task.expected(), act);
       if (need == Items.AIR || !p.getMainHandStack().isOf(need)) { enterAim(); return; }
 
+      AtbSpoofPipeline.clearTracking();
       lastActionFluid = plan.isFluidPlace();
       boolean placed = AtbMovement.executeSmartPlace(c, p, plan, task.expected(), rotator, delay);
       if (!placed) {
         if (aimRetry < 2) { aimRetry++; postRotTicks = 0; rotator.aimAt(p, plan.hitPoint(), delay); return; }
-        AtbDiagnostics.warn("LECH_HUONG", "Khong tim duoc goc dat chuan: " + bName(task), task.pos()); failTask(task.pos()); return;
+        AtbDiagnostics.warn("LECH_HUONG", "Khong ngam trung mat tua/huong chuan: " + bName(task), task.pos());
+        failTask(task.pos()); return;
       }
       if (Config.get().verifyServerBlockState) {
-        verifyMs = now + (AtbSpoofPipeline.isBusy() ? 160L : 0L);
+        verifyMs = now + (AtbSpoofPipeline.isBusy() ? 150L : 0L);
         state = State.VERIFYING;
       } else {
         doneTask(c, p, now);
@@ -338,20 +342,45 @@ public final class AtbWorld {
 
     private void handleVerifying(MinecraftClient c, long now) {
       if (task == null) { state = State.SELECT; return; }
+      AtbSpoofPipeline.ConfirmOutcome outcome = AtbSpoofPipeline.getLastOutcome();
+      if (outcome == AtbSpoofPipeline.ConfirmOutcome.CONFIRMED) {
+        AtbSpoofPipeline.clearTracking();
+        doneTask(c, c.player, now);
+        return;
+      }
+      if (outcome == AtbSpoofPipeline.ConfirmOutcome.REVERTED) {
+        AtbSpoofPipeline.clearTracking();
+        AtbMovement.syncGhostBlock(c, task.pos());
+        AtbDiagnostics.error("GHOST_BLOCK", "Server huy dat (revert): " + bName(task), task.pos());
+        failTask(task.pos());
+        return;
+      }
+      if (outcome == AtbSpoofPipeline.ConfirmOutcome.MISMATCH) {
+        BlockState srv = AtbSpoofPipeline.getLastServerState();
+        AtbSpoofPipeline.clearTracking();
+        AtbDiagnostics.warn("SAI_HUONG", bName(task) + " -> " + (srv != null ? AtbMovement.describeState(srv) : "?")
+          + " != " + AtbMovement.describeState(task.expected()), task.pos());
+        task = null; plan = null; state = State.SELECT;
+        return;
+      }
+
       long elapsed = now - verifyMs;
       long ping = AtbSpoofPipeline.getPlayerPingMs(c);
-      long minWait = Math.max(260L, ping + 120L);
-      long maxWait = Math.max(1050L, ping * 3L + 450L);
+      long minWait = Math.max(300L, ping + 160L);
+      long maxWait = Math.max(1100L, ping * 3L + 500L);
 
       if (elapsed < minWait) return;
       BlockState act = c.world.getBlockState(task.pos());
       if (LayerPlanner.isStepComplete(act, task.expected(), lastActionFluid)) {
+        AtbSpoofPipeline.clearTracking();
         doneTask(c, c.player, now);
         return;
       }
       if (elapsed > maxWait) {
+        AtbSpoofPipeline.clearTracking();
         AtbMovement.syncGhostBlock(c, task.pos());
-        AtbDiagnostics.error("SERVER_CHAN", bName(task) + " -> " + AtbMovement.describeState(act) + " != " + AtbMovement.describeState(task.expected()), task.pos());
+        AtbDiagnostics.error("SERVER_CHAN", bName(task) + " -> " + AtbMovement.describeState(act)
+          + " != " + AtbMovement.describeState(task.expected()), task.pos());
         failTask(task.pos());
       }
     }
