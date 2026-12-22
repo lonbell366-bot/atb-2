@@ -307,17 +307,21 @@ public final class AtbLitematica {
       return rem;
     }
 
-    private double scoreTask(Task t, BlockPos playerPos, boolean close) {
+    private double scoreTask(
+      MinecraftClient client, ClientPlayerEntity player, AtbEasyPlace easyPlace,
+      Task t, BlockPos playerPos, boolean close
+    ) {
       double dist = Math.sqrt(t.pos.getSquaredDistance(playerPos));
-      double score = dist + failCounts.getOrDefault(t.pos, 0) * 10.0;
-      if (t.needsBreak && close) score -= 2.5;
+      double score = dist + failCounts.getOrDefault(t.pos, 0) * 8.0;
+      if (t.needsBreak && close) score -= 2.2;
+      if (close && AtbMovement.isLegitNoSpoofNow(client, player, t, easyPlace)) score -= 0.75;
       if (lastDonePos != null) {
         int man = Math.abs(t.pos.getX() - lastDonePos.getX()) + Math.abs(t.pos.getZ() - lastDonePos.getZ());
-        if (man <= 1) score -= 5.5;
-        else if (man <= 2) score -= 3.0;
-        else if (t.pos.getX() == lastDonePos.getX() || t.pos.getZ() == lastDonePos.getZ()) score -= 1.8;
+        if (man <= 1) score -= 3.2;
+        else if (man <= 2) score -= 1.6;
+        else if (t.pos.getX() == lastDonePos.getX() || t.pos.getZ() == lastDonePos.getZ()) score -= 0.9;
       }
-      if (lastDoneBlock != null && t.expected.getBlock() == lastDoneBlock) score -= 2.0;
+      if (lastDoneBlock != null && t.expected.getBlock() == lastDoneBlock) score -= 1.0;
       return score;
     }
 
@@ -388,12 +392,12 @@ public final class AtbLitematica {
         if (!closeReady.isEmpty()) {
           int minP = closeReady.stream().mapToInt(t -> t.phase.prio).min().orElse(0);
           return closeReady.stream().filter(t -> t.phase.prio == minP)
-            .min(Comparator.comparingDouble(t -> scoreTask(t, playerPos, true)));
+            .min(Comparator.comparingDouble(t -> scoreTask(client, player, easyPlace, t, playerPos, true)));
         }
         if (!walkReady.isEmpty()) {
           int minP = walkReady.stream().mapToInt(t -> t.phase.prio).min().orElse(0);
           return walkReady.stream().filter(t -> t.phase.prio == minP)
-            .min(Comparator.comparingDouble(t -> scoreTask(t, playerPos, false)));
+            .min(Comparator.comparingDouble(t -> scoreTask(client, player, easyPlace, t, playerPos, false)));
         }
         if (!walkDelayed.isEmpty()) {
           int minP = walkDelayed.stream().mapToInt(t -> t.phase.prio).min().orElse(0);
@@ -411,8 +415,9 @@ public final class AtbLitematica {
 
     private boolean hasAnySupportNeighbor(ClientWorld world, BlockPos pos) {
       for (Direction d : Direction.values()) {
-        BlockState s = world.getBlockState(pos.offset(d));
-        if (!s.isAir() && !s.isReplaceable()) return true;
+        BlockPos np = pos.offset(d);
+        BlockState s = world.getBlockState(np);
+        if (!s.isAir() && !s.isReplaceable() && !s.getCollisionShape(world, np).isEmpty()) return true;
       }
       return false;
     }
@@ -450,7 +455,7 @@ public final class AtbLitematica {
     }
 
     public void defer(BlockPos pos, long ms) { deferred.put(pos, System.currentTimeMillis() + ms); }
-    public void recordFail(BlockPos pos) { defer(pos, Math.min(8000L, 1500L * failCounts.merge(pos, 1, Integer::sum))); }
+    public void recordFail(BlockPos pos) { defer(pos, Math.min(7000L, 1400L * failCounts.merge(pos, 1, Integer::sum))); }
     public void clearFail(BlockPos pos) { failCounts.remove(pos); deferred.remove(pos); }
     public int getCurrentY() { return currentY; }
     public int getMaxY() { return maxY; }
