@@ -158,6 +158,9 @@ public final class AtbLitematica {
     private final Map<BlockPos, BlockState> map = new HashMap<>();
     private final Map<BlockPos, Integer> failCounts = new HashMap<>();
     private final Map<BlockPos, Long> deferred = new HashMap<>();
+    private final Set<Long> layerCoarseOcc = new HashSet<>();
+    private final Set<Long> layerExactXZ = new HashSet<>();
+    private int occBuiltY = Integer.MIN_VALUE;
     private int currentY = 0, maxY = 0;
     private String loadedName = "Chua load";
     private BlockPos lastDonePos = null;
@@ -165,6 +168,7 @@ public final class AtbLitematica {
 
     public void load(String name, Map<BlockPos, BlockState> blocks) {
       layers.clear(); map.clear(); failCounts.clear(); deferred.clear();
+      layerCoarseOcc.clear(); layerExactXZ.clear(); occBuiltY = Integer.MIN_VALUE;
       lastDonePos = null; lastDoneBlock = null;
       map.putAll(blocks); loadedName = name;
       for (BlockPos p : blocks.keySet()) {
@@ -190,6 +194,53 @@ public final class AtbLitematica {
     private List<BlockPos> currentLayerList() {
       PosList l = layers.get(currentY);
       return l != null ? l : List.of();
+    }
+
+    private static long packXZ(int x, int z) {
+      return (((long) x) << 32) | (z & 0xffffffffL);
+    }
+
+    private void ensureLayerOccupancy() {
+      if (occBuiltY == currentY) return;
+      occBuiltY = currentY;
+      layerCoarseOcc.clear();
+      layerExactXZ.clear();
+      for (BlockPos p : currentLayerList()) {
+        layerExactXZ.add(packXZ(p.getX(), p.getZ()));
+        layerCoarseOcc.add(packXZ(Math.floorDiv(p.getX(), 2), Math.floorDiv(p.getZ(), 2)));
+      }
+    }
+
+    private boolean isSameWing(BlockPos a, BlockPos b) {
+      if (a == null || b == null) return true;
+      double dist = Math.hypot(a.getX() - b.getX(), a.getZ() - b.getZ());
+      if (dist <= 4.5) return true;
+      ensureLayerOccupancy();
+      int steps = Math.max(3, Math.min(12, (int) Math.ceil(dist / 3.0)));
+      for (int i = 1; i < steps; i++) {
+        double t = (double) i / steps;
+        int mx = Math.floorDiv((int) Math.round(a.getX() + (b.getX() - a.getX()) * t), 2);
+        int mz = Math.floorDiv((int) Math.round(a.getZ() + (b.getZ() - a.getZ()) * t), 2);
+        boolean found = false;
+        for (int dx = -1; dx <= 1 && !found; dx++) {
+          for (int dz = -1; dz <= 1; dz++) {
+            if (layerCoarseOcc.contains(packXZ(mx + dx, mz + dz))) { found = true; break; }
+          }
+        }
+        if (!found) return false;
+      }
+      return true;
+    }
+
+    private int localDensity(BlockPos p) {
+      ensureLayerOccupancy();
+      int c = 0;
+      for (int dx = -1; dx <= 1; dx++) {
+        for (int dz = -1; dz <= 1; dz++) {
+          if (layerExactXZ.contains(packXZ(p.getX() + dx, p.getZ() + dz))) c++;
+        }
+      }
+      return c;
     }
 
     public static Item getRequiredItem(BlockState expected, BlockState actual) {
@@ -312,16 +363,22 @@ public final class AtbLitematica {
       Task t, BlockPos playerPos, boolean close
     ) {
       double dist = Math.sqrt(t.pos.getSquaredDistance(playerPos));
-      double score = dist + failCounts.getOrDefault(t.pos, 0) * 8.0;
-      if (t.needsBreak && close) score -= 2.2;
+      double score = dist + failCounts.getOrDefault(t.pos, 0) * 10.0;
+      if (t.needsBreak && close) score -= 12.0;
       if (close && AtbMovement.isLegitNoSpoofNow(client, player, t, easyPlace)) score -= 0.75;
-      if (lastDonePos != null) {
+
+      BlockPos ref = (lastDonePos != null && lastDonePos.getY() == currentY) ? lastDonePos : playerPos;
+      if (lastDonePos != null && lastDonePos.getY() == currentY) {
         int man = Math.abs(t.pos.getX() - lastDonePos.getX()) + Math.abs(t.pos.getZ() - lastDonePos.getZ());
-        if (man <= 1) score -= 3.2;
-        else if (man <= 2) score -= 1.6;
-        else if (t.pos.getX() == lastDonePos.getX() || t.pos.getZ() == lastDonePos.getZ()) score -= 0.9;
+        if (man <= 1) score -= 2.4;
+        else if (man <= 2) score -= 1.2;
       }
-      if (lastDoneBlock != null && t.expected.getBlock() == lastDoneBlock) score -= 1.0;
+      if (lastDoneBlock != null && t.expected.getBlock() == lastDoneBlock) score -= 0.8;
+
+      if (!close) {
+        if (localDensity(t.pos) <= 3) score += 18.0;
+        if (!isSameWing(ref, t.pos)) score += 75.0;
+      }
       return score;
     }
 
@@ -346,6 +403,7 @@ public final class AtbLitematica {
       }
 
       while (currentY <= maxY) {
+        ensureLayerOccupancy();
         List<Task> closeReady = new ArrayList<>(), walkReady = new ArrayList<>(), walkDelayed = new ArrayList<>();
         boolean unfinished = false;
         BlockPos nearestUnloaded = null;
