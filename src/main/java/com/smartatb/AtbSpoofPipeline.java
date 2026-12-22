@@ -37,7 +37,6 @@ public final class AtbSpoofPipeline {
 
   public enum ConfirmOutcome { NONE, CONFIRMED, REVERTED, MISMATCH }
 
-  private enum Stage { PRE_HOLD, READY_PLACE, POST_HOLD }
   private enum OrientationProfile { NONE, HORIZONTAL_4, FULL_6, ORIENTATION_12, ROTATION_16, GENERIC_FALLBACK }
 
   private static final class PendingPlace {
@@ -50,8 +49,7 @@ public final class AtbSpoofPipeline {
     final boolean isFluid;
     final HumanDelay delay;
     final Runnable onFinished;
-    Stage stage = Stage.PRE_HOLD;
-    int preSent = 0;
+    boolean spoofVerified = false;
     int waitTicks = 0;
 
     PendingPlace(
@@ -164,8 +162,7 @@ public final class AtbSpoofPipeline {
 
   public static RotTarget peekSpoofRotation() {
     PendingPlace p = pending;
-    if (p == null) return null;
-    return (p.stage == Stage.PRE_HOLD || p.stage == Stage.POST_HOLD) ? p.rot : null;
+    return (p != null && !p.spoofVerified) ? p.rot : null;
   }
 
   public static void onMovementPacketSent(boolean verified, float sentYaw, float sentPitch) {
@@ -175,18 +172,8 @@ public final class AtbSpoofPipeline {
     }
     PendingPlace p = pending;
     if (p == null) return;
-
-    if (p.stage == Stage.POST_HOLD) {
-      pending = null;
-      return;
-    }
-
     if (verified) {
-      p.preSent++;
-      if (p.preSent >= 2) {
-        p.stage = Stage.READY_PLACE;
-        p.waitTicks = 0;
-      }
+      p.spoofVerified = true;
     } else if (++p.waitTicks > 5) {
       pending = null;
       AtbDiagnostics.warn("SPOOF_TIMEOUT", "Khong gui duoc goi tin xoay len server", p.hit.getBlockPos());
@@ -215,21 +202,16 @@ public final class AtbSpoofPipeline {
       return;
     }
 
-    if (p.stage == Stage.POST_HOLD) {
-      if (++p.waitTicks > 3) pending = null;
-      return;
-    }
-
-    if (p.stage != Stage.READY_PLACE) {
-      if (++p.waitTicks > 8) {
+    if (!p.spoofVerified) {
+      if (++p.waitTicks > 6) {
         pending = null;
         AtbDiagnostics.warn("SPOOF_TIMEOUT", "Het thoi gian cho dong bo goc xoay EasyPlace", p.hit.getBlockPos());
       }
       return;
     }
 
+    pending = null;
     if (!p.isFluid && p.targetPos != null && !client.world.getBlockState(p.targetPos).isReplaceable()) {
-      pending = null;
       return;
     }
 
@@ -264,10 +246,8 @@ public final class AtbSpoofPipeline {
       }
       if (res.isAccepted()) {
         player.swingHand(p.hand);
-        p.stage = Stage.POST_HOLD;
-        p.waitTicks = 0;
+        cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 110L);
       } else {
-        pending = null;
         cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 220L);
       }
       if (p.delay != null) p.delay.markActed(HumanDelay.ActionType.PLACE_BLOCK);
