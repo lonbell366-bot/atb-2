@@ -54,32 +54,32 @@ public final class AtbMovement {
   public static boolean canPlaceNow(
     MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace
   ) {
-    return checkCanPlace(client, player, t, easyPlace, false);
-  }
-
-  public static boolean canPlaceAnyNow(
-    MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace
-  ) {
-    return checkCanPlace(client, player, t, easyPlace, true);
-  }
-
-  private static boolean checkCanPlace(
-    MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace, boolean allowSpoof
-  ) {
     BlockState act = client.world.getBlockState(t.pos());
     boolean isFluid = LayerPlanner.needsWaterBucketAction(act, t.expected())
       || LayerPlanner.needsDryBucketAction(act, t.expected());
-    if (!isFluid && !t.needsBreak() && player.getBoundingBox().expand(0.02, 0.0, 0.02).intersects(new Box(t.pos()))) {
+    if (!isFluid && !t.needsBreak() && player.getBoundingBox().expand(0.03, 0.0, 0.03).intersects(new Box(t.pos()))) {
       return false;
     }
-    double reach = allowSpoof ? Math.max(4.2, Config.get().maxPlaceReach) : Math.max(4.0, Config.get().maxPlaceReach);
-    if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(t.pos())) > reach * reach) return false;
+    boolean hasWater = !act.getFluidState().isEmpty();
+    double reach = hasWater
+      ? Math.min(3.40, Math.max(3.10, Config.get().closePlaceReach))
+      : Math.min(3.75, Math.max(3.40, Config.get().closePlaceReach));
+
+    if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(t.pos())) > (reach + 0.35) * (reach + 0.35)) return false;
     if (t.needsBreak()) {
       return findVisibleBreakHit(client, player, t.pos(), reach) != null;
     }
     Optional<AtbEasyPlace.PlacementPlan> opt = easyPlace.solvePlacement(client.world, player, t.pos(), t.expected(), reach);
-    if (opt.isEmpty()) return false;
-    return allowSpoof || !opt.get().needsSpoof();
+    return opt.isPresent();
+  }
+
+  public static boolean isLegitNoSpoofNow(
+    MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace
+  ) {
+    if (t.needsBreak()) return true;
+    double reach = Math.min(3.75, Math.max(3.40, Config.get().closePlaceReach));
+    Optional<AtbEasyPlace.PlacementPlan> opt = easyPlace.solvePlacement(client.world, player, t.pos(), t.expected(), reach);
+    return opt.isPresent() && !opt.get().needsSpoof();
   }
 
   public static BlockHitResult findVisibleBreakHit(MinecraftClient c, ClientPlayerEntity p, BlockPos targetPos, double maxReach) {
@@ -125,19 +125,19 @@ public final class AtbMovement {
     MinecraftClient c, ClientPlayerEntity p, AtbEasyPlace.PlacementPlan plan,
     BlockState expected, LegitRotator rotator, HumanDelay delay
   ) {
-    double rayReach = Math.max(4.4, Config.get().maxPlaceReach);
+    double rayReach = Math.min(4.0, Math.max(3.6, Config.get().maxPlaceReach));
     BlockHitResult hit = rotator.verifyLegitRaycast(c, plan.supportPos(), plan.supportFace(), rayReach);
     if (hit == null) return false;
 
     boolean needsDir = !plan.isFluidPlace() && AtbSpoofPipeline.needsOrientation(expected);
     if (needsDir) {
-      if (!AtbSpoofPipeline.isServerViewRobust(p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 3.5f)) {
+      if (!AtbSpoofPipeline.isServerViewRobust(p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 3.0f)) {
         if (!Config.get().allowSpoofFacing) return false;
         AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(
           p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected
         );
         if (rot == null) return false;
-        AtbSpoofPipeline.enqueue(p, Hand.MAIN_HAND, hit, rot, plan.targetPos(), expected, false, true, delay, null);
+        AtbSpoofPipeline.enqueue(p, Hand.MAIN_HAND, hit, rot, plan.targetPos(), expected, false, delay, null);
         return true;
       }
     }
@@ -375,7 +375,7 @@ public final class AtbMovement {
       return true;
     }
     equipBestBreakTool(client, player, actual, delay);
-    BlockHitResult hit = findVisibleBreakHit(client, player, pos, Math.max(4.2, Config.get().maxPlaceReach));
+    BlockHitResult hit = findVisibleBreakHit(client, player, pos, Math.min(4.0, Math.max(3.6, Config.get().maxPlaceReach)));
     Direction side = (hit != null) ? hit.getSide() : Direction.UP;
     client.interactionManager.updateBlockBreakingProgress(pos, side);
     player.swingHand(Hand.MAIN_HAND);
