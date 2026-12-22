@@ -18,9 +18,11 @@ import net.minecraft.text.Text;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 public final class AtbWorld {
 
@@ -38,6 +40,7 @@ public final class AtbWorld {
     private final AutoSellBuckets sellBuckets = new AutoSellBuckets();
     private final AutoEat autoEat = new AutoEat();
     private final InvPull invPull = new InvPull();
+    private final Set<BlockPos> forceLegitPositions = new HashSet<>();
 
     private State state = State.IDLE;
     private boolean running = false, lastActionFluid = false, ghostProbeSent = false;
@@ -57,6 +60,7 @@ public final class AtbWorld {
       if (scOpt.isEmpty()) { AtbDiagnostics.warn("NO_LITEMATICA", "Khong thay schematic dang bat.", null); return false; }
       AtbLitematica.SyncedSchematic sc = scOpt.get();
       planner.load(sc.displayName(), sc.worldBlocks());
+      forceLegitPositions.clear();
       AtbDiagnostics.info("LOAD_OK", "Da quet: " + sc.displayName() + " (" + sc.worldBlocks().size() + " blocks)", null);
       if (client.player != null) client.player.sendMessage(Text.literal("§a[SmartATB] Da quet: §f" + sc.displayName() + " (" + sc.worldBlocks().size() + " blocks)"), false);
       return true;
@@ -65,6 +69,7 @@ public final class AtbWorld {
     public void setRunning(boolean run, MinecraftClient client) {
       if (!run) {
         running = false; task = null; plan = null; selectHoldUntilMs = 0L;
+        forceLegitPositions.clear();
         invPull.abort(client); orderRestock.abort(client); sellBuckets.abort(client); autoEat.stopEating(client);
         AtbMovement.stopMove(client, true); rotator.cancel(); AtbSpoofPipeline.reset();
         if (client != null && client.interactionManager != null) client.interactionManager.cancelBlockBreaking();
@@ -77,6 +82,7 @@ public final class AtbWorld {
         return;
       }
       running = true; task = null; plan = null; selectHoldUntilMs = 0L;
+      forceLegitPositions.clear();
       AtbSpoofPipeline.reset(); AtbDiagnostics.onSessionStart();
       state = State.SELECT; status = "Dang xay...";
     }
@@ -173,6 +179,7 @@ public final class AtbWorld {
 
     private void handleWalking(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (task == null) { state = State.SELECT; return; }
+      boolean forceLegit = !task.needsBreak() && forceLegitPositions.contains(task.pos());
       boolean loaded = c.world.isChunkLoaded(task.pos().getX() >> 4, task.pos().getZ() >> 4);
       if (loaded) {
         BlockState act = c.world.getBlockState(task.pos());
@@ -181,7 +188,10 @@ public final class AtbWorld {
         if (!task.needsBreak() && (need == Items.AIR || !InvHelper.hasItemAnywhere(p.getInventory(), need))) {
           AtbMovement.stopMove(c, true); task = null; state = State.SELECT; return;
         }
-        if (!p.isTouchingWater() && AtbMovement.canPlaceNow(c, p, task, easyPlace)) {
+        boolean canStopEarly = forceLegit
+          ? AtbMovement.isLegitNoSpoofNow(c, p, task, easyPlace)
+          : AtbMovement.canPlaceNow(c, p, task, easyPlace);
+        if (!p.isTouchingWater() && canStopEarly) {
           AtbMovement.releaseMoveKeys(c); enterAim(); return;
         }
       }
@@ -195,7 +205,7 @@ public final class AtbWorld {
           peekMs = now; state = State.EDGE_PEEK;
         } else if (repath < 2) {
           repath++;
-          path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), task.pos(), task.expected(), task.needsBreak(), planner.getCurrentY());
+          path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), task.pos(), task.expected(), task.needsBreak(), planner.getCurrentY(), forceLegit);
           pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
           if (path.isEmpty() || pathIdx >= path.size()) failTask(task.pos());
         } else {
@@ -211,7 +221,7 @@ public final class AtbWorld {
         if (moved < 0.25) {
           if (repath < 2) {
             repath++;
-            path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), task.pos(), task.expected(), task.needsBreak(), planner.getCurrentY());
+            path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), task.pos(), task.expected(), task.needsBreak(), planner.getCurrentY(), forceLegit);
             pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
             if (!path.isEmpty() && pathIdx < path.size()) return;
           }
@@ -239,8 +249,8 @@ public final class AtbWorld {
       double reach = Math.min(3.95, Math.max(3.55, Config.get().maxPlaceReach));
       if (task.needsBreak()) {
         if (act.isAir() || act.isReplaceable()) {
-          task = new LayerPlanner.Task(task.pos(), task.expected(), task.phase(), false);
-          enterAim();
+          LayerPlanner.Task replaceTask = new LayerPlanner.Task(task.pos(), task.expected(), task.phase(), false);
+          startTask(c, p, replaceTask, now);
           return;
         }
         AtbMovement.equipBestBreakTool(c, p, act, delay);
@@ -297,9 +307,8 @@ public final class AtbWorld {
       if (rotator.isRotating()) return;
       if (AtbMovement.tickBreak(c, p, task.pos(), delay)) {
         planner.clearFail(task.pos());
-        task = new LayerPlanner.Task(task.pos(), task.expected(), task.phase(), false);
-        plan = null; aimRetry = 0;
-        enterAim();
+        LayerPlanner.Task replaceTask = new LayerPlanner.Task(task.pos(), task.expected(), task.phase(), false);
+        startTask(c, p, replaceTask, now);
       }
     }
 
@@ -320,7 +329,12 @@ public final class AtbWorld {
       lastActionFluid = plan.isFluidPlace();
       boolean placed = AtbMovement.executeSmartPlace(c, p, plan, task.expected(), rotator, delay);
       if (!placed) {
-        if (aimRetry < 2) { aimRetry++; postRotTicks = 0; rotator.aimAt(p, plan.hitPoint(), delay); return; }
+        if (aimRetry < 2) {
+          aimRetry++;
+          postRotTicks = 0;
+          AtbMovement.snapAimExactGcd(c, p, plan.hitPoint());
+          return;
+        }
         AtbDiagnostics.warn("LECH_HUONG", "Khong ngam trung mat tua/huong chuan: " + bName(task), task.pos());
         failTask(task.pos()); return;
       }
@@ -358,11 +372,12 @@ public final class AtbWorld {
         AtbSpoofPipeline.clearTracking();
         AtbDiagnostics.warn("SAI_HUONG", bName(task) + " -> " + (srv != null ? AtbMovement.describeState(srv) : "?")
           + " != " + AtbMovement.describeState(task.expected()), task.pos());
+        forceLegitPositions.add(task.pos().toImmutable());
         if (inPlaceRetry < 2) {
           inPlaceRetry++;
           task = new LayerPlanner.Task(task.pos(), task.expected(), task.phase(), true);
           plan = null; aimRetry = 0;
-          status = "Dap sua tai cho -> " + bName(task);
+          status = "Dap sua & chon goc chuan -> " + bName(task);
           enterAim();
           return;
         }
@@ -404,16 +419,24 @@ public final class AtbWorld {
         : (LayerPlanner.needsDryBucketAction(cur, t.expected()) ? "Muc nuoc -> " : ""));
       status = "Y=" + planner.getCurrentY() + " (" + rem + ") | " + tag + bName(t);
 
+      boolean forceLegit = !t.needsBreak() && forceLegitPositions.contains(t.pos());
       boolean loaded = c.world.isChunkLoaded(t.pos().getX() >> 4, t.pos().getZ() >> 4);
-      if (loaded && AtbMovement.canPlaceNow(c, p, t, easyPlace)) {
+      boolean canActHere = loaded && (forceLegit
+        ? AtbMovement.isLegitNoSpoofNow(c, p, t, easyPlace)
+        : AtbMovement.canPlaceNow(c, p, t, easyPlace));
+
+      if (canActHere) {
         AtbMovement.releaseMoveKeys(c); enterAim(); return;
       }
       rotator.cancel();
       if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
-      path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), t.pos(), t.expected(), t.needsBreak(), planner.getCurrentY());
+      path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), t.pos(), t.expected(), t.needsBreak(), planner.getCurrentY(), forceLegit);
       pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
       moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
       if (path.isEmpty() || pathIdx >= path.size()) {
+        if (loaded && AtbMovement.canPlaceNow(c, p, t, easyPlace)) {
+          AtbMovement.releaseMoveKeys(c); enterAim(); return;
+        }
         if (p.getBlockPos().getY() == t.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(t.pos()) <= 4.5) { peekMs = now; state = State.EDGE_PEEK; return; }
         AtbDiagnostics.warn("KHONG_DUONG", "Khong tim duoc cho dung dat: " + bName(t), t.pos());
         planner.defer(t.pos(), 8000L);
@@ -428,6 +451,7 @@ public final class AtbWorld {
     private void doneTask() {
       BlockPos fin = task.pos();
       BlockState exp = task.expected();
+      forceLegitPositions.remove(fin);
       AtbDiagnostics.recordPlaced();
       planner.recordSuccess(fin, exp);
       task = null; plan = null;
