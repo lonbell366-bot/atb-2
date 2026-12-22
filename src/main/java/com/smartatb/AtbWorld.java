@@ -213,7 +213,11 @@ public final class AtbWorld {
 
       double reach = Math.min(3.95, Math.max(3.55, Config.get().maxPlaceReach));
       if (task.needsBreak()) {
-        if (act.isAir() || act.isReplaceable()) { task = null; state = State.SELECT; return; }
+        if (act.isAir() || act.isReplaceable()) {
+          task = new LayerPlanner.Task(task.pos(), task.expected(), task.phase(), false);
+          enterAim();
+          return;
+        }
         AtbMovement.equipBestBreakTool(c, p, act, delay);
         if (AtbMovement.requiresSilkTouch(act) && !AtbMovement.hasSilkTouch(p.getMainHandStack())) {
           AtbDiagnostics.warn("CAN_SILK", "Can Silk Touch: " + act.getBlock().getName().getString(), task.pos());
@@ -268,8 +272,9 @@ public final class AtbWorld {
       if (rotator.isRotating()) return;
       if (AtbMovement.tickBreak(c, p, task.pos(), delay)) {
         planner.clearFail(task.pos());
-        task = null; plan = null;
-        state = State.SELECT;
+        task = new LayerPlanner.Task(task.pos(), task.expected(), task.phase(), false);
+        plan = null; aimRetry = 0;
+        enterAim();
       }
     }
 
@@ -295,7 +300,7 @@ public final class AtbWorld {
         failTask(task.pos()); return;
       }
       if (Config.get().verifyServerBlockState) {
-        verifyMs = now + (AtbSpoofPipeline.isBusy() ? 180L : 0L);
+        verifyMs = now + (AtbSpoofPipeline.isBusy() ? 240L : 0L);
         state = State.VERIFYING;
       } else {
         doneTask();
@@ -328,14 +333,22 @@ public final class AtbWorld {
         AtbSpoofPipeline.clearTracking();
         AtbDiagnostics.warn("SAI_HUONG", bName(task) + " -> " + (srv != null ? AtbMovement.describeState(srv) : "?")
           + " != " + AtbMovement.describeState(task.expected()), task.pos());
-        task = null; plan = null; state = State.SELECT;
+        if (inPlaceRetry < 2) {
+          inPlaceRetry++;
+          task = new LayerPlanner.Task(task.pos(), task.expected(), task.phase(), true);
+          plan = null; aimRetry = 0;
+          status = "Dap sua tai cho -> " + bName(task);
+          enterAim();
+          return;
+        }
+        failTask(task.pos());
         return;
       }
 
       long elapsed = now - verifyMs;
       long ping = AtbSpoofPipeline.getPlayerPingMs(c);
-      long probeWait = Math.max(240L, ping + 140L);
-      long maxWait = Math.max(950L, ping * 3L + 520L);
+      long probeWait = Math.max(260L, ping + 150L);
+      long maxWait = Math.max(980L, ping * 3L + 540L);
 
       if (!ghostProbeSent && elapsed >= probeWait) {
         ghostProbeSent = true;
