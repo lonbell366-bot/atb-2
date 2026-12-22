@@ -19,6 +19,7 @@ import net.minecraft.util.Hand;
 import net.minecraft.util.StringIdentifiable;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 
 import java.util.ArrayList;
@@ -36,6 +37,7 @@ public final class AtbSpoofPipeline {
 
   public enum ConfirmOutcome { NONE, CONFIRMED, REVERTED, MISMATCH }
 
+  private enum Stage { PRE_HOLD, READY_PLACE, POST_HOLD }
   private enum OrientationProfile { NONE, HORIZONTAL_4, FULL_6, ORIENTATION_12, ROTATION_16, GENERIC_FALLBACK }
 
   private static final class PendingPlace {
@@ -48,7 +50,8 @@ public final class AtbSpoofPipeline {
     final boolean isFluid;
     final HumanDelay delay;
     final Runnable onFinished;
-    boolean spoofVerified = false;
+    Stage stage = Stage.PRE_HOLD;
+    int preSent = 0;
     int waitTicks = 0;
 
     PendingPlace(
@@ -138,7 +141,7 @@ public final class AtbSpoofPipeline {
       cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 260L);
     } else {
       lastOutcome = ConfirmOutcome.MISMATCH;
-      cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 200L);
+      cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 180L);
     }
   }
 
@@ -161,7 +164,8 @@ public final class AtbSpoofPipeline {
 
   public static RotTarget peekSpoofRotation() {
     PendingPlace p = pending;
-    return (p != null && !p.spoofVerified) ? p.rot : null;
+    if (p == null) return null;
+    return (p.stage == Stage.PRE_HOLD || p.stage == Stage.POST_HOLD) ? p.rot : null;
   }
 
   public static void onMovementPacketSent(boolean verified, float sentYaw, float sentPitch) {
@@ -171,8 +175,18 @@ public final class AtbSpoofPipeline {
     }
     PendingPlace p = pending;
     if (p == null) return;
+
+    if (p.stage == Stage.POST_HOLD) {
+      pending = null;
+      return;
+    }
+
     if (verified) {
-      p.spoofVerified = true;
+      p.preSent++;
+      if (p.preSent >= 2) {
+        p.stage = Stage.READY_PLACE;
+        p.waitTicks = 0;
+      }
     } else if (++p.waitTicks > 5) {
       pending = null;
       AtbDiagnostics.warn("SPOOF_TIMEOUT", "Khong gui duoc goi tin xoay len server", p.hit.getBlockPos());
@@ -201,16 +215,21 @@ public final class AtbSpoofPipeline {
       return;
     }
 
-    if (!p.spoofVerified) {
-      if (++p.waitTicks > 6) {
+    if (p.stage == Stage.POST_HOLD) {
+      if (++p.waitTicks > 3) pending = null;
+      return;
+    }
+
+    if (p.stage != Stage.READY_PLACE) {
+      if (++p.waitTicks > 8) {
         pending = null;
         AtbDiagnostics.warn("SPOOF_TIMEOUT", "Het thoi gian cho dong bo goc xoay EasyPlace", p.hit.getBlockPos());
       }
       return;
     }
 
-    pending = null;
     if (!p.isFluid && p.targetPos != null && !client.world.getBlockState(p.targetPos).isReplaceable()) {
+      pending = null;
       return;
     }
 
@@ -245,7 +264,10 @@ public final class AtbSpoofPipeline {
       }
       if (res.isAccepted()) {
         player.swingHand(p.hand);
+        p.stage = Stage.POST_HOLD;
+        p.waitTicks = 0;
       } else {
+        pending = null;
         cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 220L);
       }
       if (p.delay != null) p.delay.markActed(HumanDelay.ActionType.PLACE_BLOCK);
@@ -320,35 +342,53 @@ public final class AtbSpoofPipeline {
     return String.valueOf(v);
   }
 
+  private static boolean expectsHorizontalIn6Way(BlockState s) {
+    if (s == null) return false;
+    if (s.contains(Properties.FACING)) {
+      Direction d = s.get(Properties.FACING);
+      return d.getAxis().isHorizontal();
+    }
+    if (s.contains(Properties.ORIENTATION)) {
+      return s.get(Properties.ORIENTATION).getFacing().getAxis().isHorizontal();
+    }
+    return false;
+  }
+
   public static boolean isAngleRobust(
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit,
     BlockState expected, float yaw, float pitch, float margin
   ) {
-    return isRobustMatch(player, hand, stack, hit, expected, yaw, pitch, margin);
+    if (expectsHorizontalIn6Way(expected) && Math.abs(pitch) > 30.0f) return false;
+    return isRobustMatch(player, hand, stack, hit, expected, yaw, pitch, Math.max(margin, 5.5f));
   }
 
   public static boolean isCurrentViewRobust(
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, BlockState expected, float margin
   ) {
-    return isRobustMatch(player, hand, stack, hit, expected, player.getYaw(), player.getPitch(), margin);
+    if (expectsHorizontalIn6Way(expected) && Math.abs(player.getPitch()) > 30.0f) return false;
+    return isRobustMatch(player, hand, stack, hit, expected, player.getYaw(), player.getPitch(), Math.max(margin, 5.0f));
   }
 
   public static boolean isServerViewRobust(
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, BlockState expected, float margin
   ) {
     if (Float.isNaN(serverSyncedYaw) || Float.isNaN(serverSyncedPitch)) return false;
-    return isRobustMatch(player, hand, stack, hit, expected, player.getYaw(), player.getPitch(), margin)
-      && isRobustMatch(player, hand, stack, hit, expected, serverSyncedYaw, serverSyncedPitch, margin);
+    if (expectsHorizontalIn6Way(expected) && (Math.abs(player.getPitch()) > 30.0f || Math.abs(serverSyncedPitch) > 30.0f)) {
+      return false;
+    }
+    float safeMargin = Math.max(margin, 6.0f);
+    return isRobustMatch(player, hand, stack, hit, expected, player.getYaw(), player.getPitch(), safeMargin)
+      && isRobustMatch(player, hand, stack, hit, expected, serverSyncedYaw, serverSyncedPitch, safeMargin);
   }
 
   public static RotTarget solveForPlayer(
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, BlockState expected
   ) {
     float curYaw = player.getYaw(), curPitch = player.getPitch();
-    float margin = 2.0f;
+    float margin = 3.0f;
     OrientationProfile prof = classify(expected);
 
-    if (isRobustMatch(player, hand, stack, hit, expected, curYaw, curPitch, margin)) {
+    if (isAngleRobust(player, hand, stack, hit, expected, curYaw, curPitch, 5.5f)) {
       return new RotTarget(curYaw, curPitch);
     }
 
@@ -385,23 +425,17 @@ public final class AtbSpoofPipeline {
 
   private static List<RotTarget> generateCandidates(OrientationProfile prof, float curYaw, float curPitch) {
     List<RotTarget> list = new ArrayList<>(36);
-    float clampP = MathHelper.clamp(curPitch, -25f, 25f);
-    list.add(new RotTarget(curYaw, curPitch));
 
     switch (prof) {
-      case NONE -> {}
+      case NONE -> list.add(new RotTarget(curYaw, curPitch));
       case HORIZONTAL_4 -> {
         for (float y : CARDINAL_YAWS) {
-          float ay = alignYawNear(curYaw, y);
-          list.add(new RotTarget(ay, 0f));
-          list.add(new RotTarget(ay, clampP));
+          list.add(new RotTarget(alignYawNear(curYaw, y), 0f));
         }
       }
       case FULL_6 -> {
         for (float y : CARDINAL_YAWS) {
-          float ay = alignYawNear(curYaw, y);
-          list.add(new RotTarget(ay, 0f));
-          list.add(new RotTarget(ay, clampP));
+          list.add(new RotTarget(alignYawNear(curYaw, y), 0f));
         }
         list.add(new RotTarget(curYaw, -89f));
         list.add(new RotTarget(curYaw, 89f));
