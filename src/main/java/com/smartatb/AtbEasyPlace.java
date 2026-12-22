@@ -235,14 +235,21 @@ public final class AtbEasyPlace {
     }
     return bestQuality;
   }
+  private static Vec3d effectivePlaceEye(ClientPlayerEntity player) {
+    if (Config.get().sneakBeforePlace && !player.isSneaking()) {
+      return new Vec3d(player.getX(), player.getY() + 1.27, player.getZ());
+    }
+    return player.getEyePos();
+  }
+
   public Optional<PlacementPlan> solvePlacement(
     ClientWorld world, ClientPlayerEntity player, BlockPos targetPos, BlockState expected, double maxReach
   ) {
-    Vec3d eye = player.getEyePos();
+    Vec3d eye = effectivePlaceEye(player);
     BlockState existing = world.getBlockState(targetPos);
 
     if (LayerPlanner.needsWaterBucketAction(existing, expected) || LayerPlanner.needsDryBucketAction(existing, expected)) {
-      return solveFluidPlacement(world, player, targetPos, existing, expected, Math.min(maxReach, 3.85));
+      return solveFluidPlacement(world, player, eye, targetPos, existing, expected, Math.min(maxReach, 3.85));
     }
 
     if (player.getBoundingBox().expand(0.03, 0.0, 0.03).intersects(new Box(targetPos))) {
@@ -314,9 +321,9 @@ public final class AtbEasyPlace {
   }
 
   private Optional<PlacementPlan> solveFluidPlacement(
-    ClientWorld world, ClientPlayerEntity player, BlockPos targetPos, BlockState existing, BlockState expected, double maxReach
+    ClientWorld world, ClientPlayerEntity player, Vec3d eye,
+    BlockPos targetPos, BlockState existing, BlockState expected, double maxReach
   ) {
-    Vec3d eye = player.getEyePos();
     if (!existing.isAir() && !existing.isReplaceable() && existing.getBlock() == expected.getBlock()) {
       for (Direction f : new Direction[]{Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.DOWN}) {
         Vec3d pt = LegitRotator.facePoint(targetPos, f, 0.5, 0.5);
