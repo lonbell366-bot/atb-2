@@ -123,9 +123,9 @@ public final class AtbWorld {
 
       Item priorityMiss = planner.findPriorityMissingItem(c.world, p.getBlockPos(), p.getInventory(), orderRestock::isOnCooldown);
       if (Config.get().autoOrderRestockEnabled && priorityMiss != null && !LayerPlanner.isBucketItem(priorityMiss)
-        && InvHelper.countEmptySlots(p.getInventory()) > Config.get().orderMinFreeSlotsToKeep) {
+        && OrderRestock.hasRoomFor(p.getInventory(), priorityMiss, false)) {
         Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, p.getBlockPos(), p.getInventory(), orderRestock::isOnCooldown);
-        if (!m.isEmpty() && orderRestock.startRestockForLayer(m)) {
+        if (!m.isEmpty() && orderRestock.startRestockForLayer(p.getInventory(), m, false)) {
           AtbMovement.stopMove(c, true); status = "Lay /order: " + priorityMiss.getName().getString(); return;
         }
       }
@@ -135,11 +135,30 @@ public final class AtbWorld {
         AtbMovement.stopMove(c, true);
         Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, p.getBlockPos(), p.getInventory(), orderRestock::isOnCooldown);
         if (!m.isEmpty()) {
-          if (Config.get().autoOrderRestockEnabled && orderRestock.startRestockForLayer(m)) { status = "Thieu " + m.size() + " loai -> /order"; return; }
-          AtbDiagnostics.reportMissingMaterials(m, y, p.getBlockPos()); status = "Thieu vat lieu tang Y=" + y; return;
+          if (Config.get().autoOrderRestockEnabled) {
+            if (orderRestock.startRestockForLayer(p.getInventory(), m, true)) {
+              status = "Thieu " + m.size() + " loai -> /order";
+              return;
+            }
+            if (sellBuckets.hasAnyEmptyBucket(p)) {
+              sellBuckets.start();
+              status = "Tui day -> Ban xo rong lay o";
+              return;
+            }
+            if (InvHelper.countEmptySlots(p.getInventory()) == 0) {
+              AtbDiagnostics.warn("TUI_DAY", "Tui do da day 0 o trong, khong the lay them do tu /order!", p.getBlockPos());
+              status = "Tui day! Can trong >= 1 o";
+              selectHoldUntilMs = now + 1500L;
+              return;
+            }
+          }
+          AtbDiagnostics.reportMissingMaterials(m, y, p.getBlockPos());
+          status = "Thieu vat lieu tang Y=" + y;
+          selectHoldUntilMs = now + 1200L;
+          return;
         }
         status = "Cho/Thieu xo nuoc tang Y=" + y;
-        selectHoldUntilMs = now + 450L;
+        selectHoldUntilMs = now + 800L;
         return;
       }
 
