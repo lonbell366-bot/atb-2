@@ -200,6 +200,10 @@ public final class AtbLitematica {
       return (((long) x) << 32) | (z & 0xffffffffL);
     }
 
+    public static boolean isBucketItem(Item item) {
+      return item == Items.WATER_BUCKET || item == Items.LAVA_BUCKET || item == Items.BUCKET;
+    }
+
     private void ensureLayerOccupancy() {
       if (occBuiltY == currentY) return;
       occBuiltY = currentY;
@@ -277,7 +281,7 @@ public final class AtbLitematica {
         BlockState exp = map.get(pos), act = world.getBlockState(pos);
         if (isMatch(act, exp)) continue;
         Item item = getRequiredItem(exp, act);
-        if (item == Items.AIR) continue;
+        if (item == Items.AIR || isBucketItem(item)) continue;
         int pr = classify(exp, act).prio;
         if (pr < activePrio) activePrio = pr;
       }
@@ -293,7 +297,7 @@ public final class AtbLitematica {
         if (isMatch(act, exp)) continue;
         if (classify(exp, act).prio != activePrio) continue;
         Item item = getRequiredItem(exp, act);
-        if (item == Items.AIR) continue;
+        if (item == Items.AIR || isBucketItem(item)) continue;
 
         double d2 = pos.getSquaredDistance(playerPos);
         if (!InvHelper.hasItemAnywhere(inv, item)) {
@@ -320,7 +324,7 @@ public final class AtbLitematica {
         BlockState exp = map.get(pos), act = world.getBlockState(pos);
         if (isMatch(act, exp)) continue;
         Item item = getRequiredItem(exp, act);
-        if (item == Items.AIR) continue;
+        if (item == Items.AIR || isBucketItem(item)) continue;
         req.merge(item, 1, Integer::sum);
         double d2 = pos.getSquaredDistance(playerPos);
         if (d2 < minDist.getOrDefault(item, Double.MAX_VALUE)) minDist.put(item, d2);
@@ -338,10 +342,6 @@ public final class AtbLitematica {
       for (Item item : sorted) {
         if (onCooldown != null && onCooldown.test(item)) continue;
         int have = InvHelper.countItem(inv, item);
-        if (item == Items.WATER_BUCKET || item == Items.LAVA_BUCKET || item == Items.BUCKET) {
-          if (have == 0) missing.put(item, 2);
-          continue;
-        }
         int need = req.get(item) - have;
         if (need > 0) missing.put(item, need);
       }
