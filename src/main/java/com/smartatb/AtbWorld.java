@@ -40,11 +40,11 @@ public final class AtbWorld {
     private final InvPull invPull = new InvPull();
 
     private State state = State.IDLE;
-    private boolean running = false, lastActionFluid = false;
+    private boolean running = false, lastActionFluid = false, ghostProbeSent = false;
     private LayerPlanner.Task task;
     private AtbEasyPlace.PlacementPlan plan;
     private List<BlockPos> path = List.of();
-    private int pathIdx = 0, aimRetry = 0, repath = 0, postRotTicks = 0, crouchTicks = 0;
+    private int pathIdx = 0, aimRetry = 0, repath = 0, postRotTicks = 0, crouchTicks = 0, inPlaceRetry = 0;
     private long verifyMs = 0L, moveChkMs = 0L, peekMs = 0L, breakMs = 0L;
     private double lastX = 0, lastZ = 0;
     private String status = "Paused (Bam F10 de xay)";
@@ -164,7 +164,7 @@ public final class AtbWorld {
       pathIdx = AtbMovement.advancePathIndex(p, path, pathIdx);
       if (pathIdx >= path.size()) {
         AtbMovement.releaseMoveKeys(c);
-        if (loaded && AtbMovement.canPlaceAnyNow(c, p, task, easyPlace)) {
+        if (loaded && AtbMovement.canPlaceNow(c, p, task, easyPlace)) {
           enterAim();
         } else if (p.getBlockPos().getY() == task.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(task.pos()) <= 4.5) {
           peekMs = now; state = State.EDGE_PEEK;
@@ -199,18 +199,19 @@ public final class AtbWorld {
 
     private void handleEdgePeek(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (task == null) { state = State.SELECT; return; }
-      if (AtbMovement.canPlaceAnyNow(c, p, task, easyPlace)) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
+      if (AtbMovement.canPlaceNow(c, p, task, easyPlace)) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
       if (now - peekMs > 1100L) { AtbMovement.releaseMoveKeys(c); failTask(task.pos()); return; }
       AtbMovement.sneakEdgePeek(c, task.pos(), rotator);
     }
     private void handleAiming(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (task == null) { state = State.SELECT; return; }
       AtbMovement.releaseMoveKeys(c);
-      if (!AtbMovement.isPlayerStopped(p)) return;
+      if (!AtbMovement.isPlayerStopped(p) || AtbSpoofPipeline.isCoolingDown()) return;
 
       BlockState act = c.world.getBlockState(task.pos());
       if (LayerPlanner.isMatch(act, task.expected())) { doneTask(); return; }
 
+      double reach = Math.min(3.95, Math.max(3.55, Config.get().maxPlaceReach));
       if (task.needsBreak()) {
         if (act.isAir() || act.isReplaceable()) { task = null; state = State.SELECT; return; }
         AtbMovement.equipBestBreakTool(c, p, act, delay);
@@ -218,7 +219,7 @@ public final class AtbWorld {
           AtbDiagnostics.warn("CAN_SILK", "Can Silk Touch: " + act.getBlock().getName().getString(), task.pos());
           failTask(task.pos()); return;
         }
-        BlockHitResult hit = AtbMovement.findVisibleBreakHit(c, p, task.pos(), Math.max(4.2, Config.get().maxPlaceReach));
+        BlockHitResult hit = AtbMovement.findVisibleBreakHit(c, p, task.pos(), reach);
         if (hit == null) { failTask(task.pos()); return; }
         if (!delay.canAct(HumanDelay.ActionType.ROTATE_RETARGET)) return;
         rotator.aimAt(p, hit.getPos(), delay);
@@ -234,7 +235,6 @@ public final class AtbWorld {
         if (++crouchTicks < 2 || (!p.isSneaking() && crouchTicks < 5)) return;
       }
 
-      double reach = Math.max(4.2, Config.get().maxPlaceReach);
       Optional<AtbEasyPlace.PlacementPlan> solved = easyPlace.solvePlacement(c.world, p, task.pos(), task.expected(), reach);
       if (solved.isEmpty()) {
         if (p.getBlockPos().getY() == task.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(task.pos()) <= 4.5) { peekMs = now; state = State.EDGE_PEEK; return; }
@@ -250,7 +250,7 @@ public final class AtbWorld {
       }
 
       plan = solved.get(); postRotTicks = 0;
-      if (rotator.verifyLegitRaycast(c, plan.supportPos(), plan.supportFace(), Math.max(4.4, reach)) != null) {
+      if (rotator.verifyLegitRaycast(c, plan.supportPos(), plan.supportFace(), Math.min(4.0, reach + 0.1)) != null) {
         postRotTicks = 1; state = State.ACTING; return;
       }
       if (!delay.canAct(HumanDelay.ActionType.ROTATE_RETARGET)) return;
@@ -276,14 +276,17 @@ public final class AtbWorld {
     private void handleActing(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (rotator.isRotating() || task == null || plan == null || !AtbMovement.isPlayerStopped(p)) return;
       if (AtbSpoofPipeline.isCoolingDown()) return;
-      if (++postRotTicks < 2 || !delay.canAct(HumanDelay.ActionType.PLACE_BLOCK)) return;
 
       BlockState act = c.world.getBlockState(task.pos());
+      int needSettleTicks = !act.getFluidState().isEmpty() ? 3 : 2;
+      if (++postRotTicks < needSettleTicks || !delay.canAct(HumanDelay.ActionType.PLACE_BLOCK)) return;
+
       if (LayerPlanner.isMatch(act, task.expected())) { doneTask(); return; }
       Item need = LayerPlanner.getRequiredItem(task.expected(), act);
       if (need == Items.AIR || !p.getMainHandStack().isOf(need)) { enterAim(); return; }
 
       AtbSpoofPipeline.clearTracking();
+      ghostProbeSent = false;
       lastActionFluid = plan.isFluidPlace();
       boolean placed = AtbMovement.executeSmartPlace(c, p, plan, task.expected(), rotator, delay);
       if (!placed) {
@@ -310,6 +313,12 @@ public final class AtbWorld {
       if (outcome == AtbSpoofPipeline.ConfirmOutcome.REVERTED) {
         AtbSpoofPipeline.clearTracking();
         AtbMovement.syncGhostBlock(c, task.pos());
+        if (inPlaceRetry < 1) {
+          inPlaceRetry++;
+          aimRetry = 0;
+          enterAim();
+          return;
+        }
         AtbDiagnostics.error("GHOST_BLOCK", "Server huy dat (revert): " + bName(task), task.pos());
         failTask(task.pos());
         return;
@@ -325,18 +334,21 @@ public final class AtbWorld {
 
       long elapsed = now - verifyMs;
       long ping = AtbSpoofPipeline.getPlayerPingMs(c);
-      long minWait = Math.max(300L, ping + 160L);
-      long maxWait = Math.max(1100L, ping * 3L + 500L);
+      long probeWait = Math.max(240L, ping + 140L);
+      long maxWait = Math.max(950L, ping * 3L + 520L);
 
-      if (elapsed < minWait) return;
-      BlockState act = c.world.getBlockState(task.pos());
-      if (LayerPlanner.isStepComplete(act, task.expected(), lastActionFluid)) {
-        AtbSpoofPipeline.clearTracking();
-        doneTask();
+      if (!ghostProbeSent && elapsed >= probeWait) {
+        ghostProbeSent = true;
+        AtbMovement.syncGhostBlock(c, task.pos());
         return;
       }
       if (elapsed > maxWait) {
         AtbSpoofPipeline.clearTracking();
+        BlockState act = c.world.getBlockState(task.pos());
+        if (LayerPlanner.isStepComplete(act, task.expected(), lastActionFluid)) {
+          doneTask();
+          return;
+        }
         AtbMovement.syncGhostBlock(c, task.pos());
         AtbDiagnostics.error("SERVER_CHAN", bName(task) + " -> " + AtbMovement.describeState(act)
           + " != " + AtbMovement.describeState(task.expected()), task.pos());
@@ -345,7 +357,8 @@ public final class AtbWorld {
     }
 
     private void startTask(MinecraftClient c, ClientPlayerEntity p, LayerPlanner.Task t, long now) {
-      task = t; plan = null; aimRetry = 0; repath = 0; postRotTicks = 0; crouchTicks = 0; lastActionFluid = false;
+      task = t; plan = null; aimRetry = 0; repath = 0; postRotTicks = 0; crouchTicks = 0;
+      inPlaceRetry = 0; lastActionFluid = false; ghostProbeSent = false;
       int rem = planner.countRemainingInCurrentLayer(c.world);
       BlockState cur = c.world.getBlockState(t.pos());
       String tag = t.needsBreak() ? "Dap sai -> "
@@ -363,9 +376,6 @@ public final class AtbWorld {
       pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
       moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
       if (path.isEmpty() || pathIdx >= path.size()) {
-        if (loaded && AtbMovement.canPlaceAnyNow(c, p, t, easyPlace)) {
-          AtbMovement.releaseMoveKeys(c); enterAim(); return;
-        }
         if (p.getBlockPos().getY() == t.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(t.pos()) <= 4.5) { peekMs = now; state = State.EDGE_PEEK; return; }
         AtbDiagnostics.warn("KHONG_DUONG", "Khong tim duoc cho dung dat: " + bName(t), t.pos());
         planner.defer(t.pos(), 8000L); task = null; state = State.SELECT;
