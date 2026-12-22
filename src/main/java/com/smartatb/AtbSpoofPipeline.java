@@ -12,7 +12,6 @@ import net.minecraft.entity.Entity;
 import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemPlacementContext;
 import net.minecraft.item.ItemStack;
-import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
 import net.minecraft.state.property.Properties;
 import net.minecraft.state.property.Property;
 import net.minecraft.util.ActionResult;
@@ -47,7 +46,6 @@ public final class AtbSpoofPipeline {
     final BlockPos targetPos;
     final BlockState expectedState;
     final boolean isFluid;
-    final boolean refreshHeldSlot;
     final HumanDelay delay;
     final Runnable onFinished;
     boolean spoofVerified = false;
@@ -55,14 +53,13 @@ public final class AtbSpoofPipeline {
 
     PendingPlace(
       ClientPlayerEntity player, Hand hand, BlockHitResult hit, RotTarget rot,
-      BlockPos targetPos, BlockState expectedState, boolean isFluid, boolean refreshHeldSlot,
+      BlockPos targetPos, BlockState expectedState, boolean isFluid,
       HumanDelay delay, Runnable onFinished
     ) {
       this.player = player; this.hand = hand; this.hit = hit; this.rot = rot;
       this.targetPos = targetPos != null ? targetPos.toImmutable() : null;
       this.expectedState = expectedState;
-      this.isFluid = isFluid; this.refreshHeldSlot = refreshHeldSlot;
-      this.delay = delay; this.onFinished = onFinished;
+      this.isFluid = isFluid; this.delay = delay; this.onFinished = onFinished;
     }
   }
 
@@ -81,6 +78,7 @@ public final class AtbSpoofPipeline {
   private static volatile BlockPos trackedPos = null;
   private static volatile BlockState trackedExpected = null;
   private static volatile boolean trackedFluid = false;
+  private static volatile long trackedAtMs = 0L;
   private static volatile ConfirmOutcome lastOutcome = ConfirmOutcome.NONE;
   private static volatile BlockState lastServerState = null;
   private static volatile long cooldownUntilMs = 0L;
@@ -103,6 +101,7 @@ public final class AtbSpoofPipeline {
     trackedPos = null;
     trackedExpected = null;
     trackedFluid = false;
+    trackedAtMs = 0L;
     lastOutcome = ConfirmOutcome.NONE;
     lastServerState = null;
   }
@@ -116,6 +115,7 @@ public final class AtbSpoofPipeline {
     trackedPos = (pos != null) ? pos.toImmutable() : null;
     trackedExpected = expected;
     trackedFluid = isFluid;
+    trackedAtMs = System.currentTimeMillis();
     lastOutcome = ConfirmOutcome.NONE;
     lastServerState = null;
   }
@@ -128,7 +128,12 @@ public final class AtbSpoofPipeline {
     lastServerState = serverState;
     if (LayerPlanner.isStepComplete(serverState, exp, trackedFluid)) {
       lastOutcome = ConfirmOutcome.CONFIRMED;
-    } else if (serverState.isAir() || serverState.isReplaceable()) {
+      return;
+    }
+    if (!serverState.getFluidState().isEmpty() && (System.currentTimeMillis() - trackedAtMs) < 65L) {
+      return;
+    }
+    if (serverState.isAir() || serverState.isReplaceable()) {
       lastOutcome = ConfirmOutcome.REVERTED;
       cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 260L);
     } else {
@@ -180,10 +185,10 @@ public final class AtbSpoofPipeline {
 
   public static void enqueue(
     ClientPlayerEntity player, Hand hand, BlockHitResult hit, RotTarget rot,
-    BlockPos targetPos, BlockState expectedState, boolean isFluid, boolean refreshHeldSlot,
+    BlockPos targetPos, BlockState expectedState, boolean isFluid,
     HumanDelay delay, Runnable onFinished
   ) {
-    pending = new PendingPlace(player, hand, hit, rot, targetPos, expectedState, isFluid, refreshHeldSlot, delay, onFinished);
+    pending = new PendingPlace(player, hand, hit, rot, targetPos, expectedState, isFluid, delay, onFinished);
   }
 
   public static void onStartClientTick(MinecraftClient client) {
@@ -219,12 +224,6 @@ public final class AtbSpoofPipeline {
     AtbEasyPlace.internalPlacing = true;
     try {
       syncSlot(client);
-      if (p.refreshHeldSlot && p.hand == Hand.MAIN_HAND) {
-        int curSlot = player.getInventory().getSelectedSlot();
-        int altSlot = (curSlot == 0) ? 1 : 0;
-        client.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(altSlot));
-        client.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(curSlot));
-      }
 
       float sy = alignYawNear(origYaw, p.rot.yaw());
       float sp = MathHelper.clamp(p.rot.pitch(), -89.4f, 89.4f);
@@ -247,7 +246,7 @@ public final class AtbSpoofPipeline {
       if (res.isAccepted()) {
         player.swingHand(p.hand);
       } else {
-        cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 200L);
+        cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 220L);
       }
       if (p.delay != null) p.delay.markActed(HumanDelay.ActionType.PLACE_BLOCK);
       if (p.onFinished != null) p.onFinished.run();
