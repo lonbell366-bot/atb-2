@@ -77,7 +77,7 @@ public final class AtbMovement {
     MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace
   ) {
     if (t.needsBreak()) return true;
-    double reach = Math.min(3.75, Math.max(3.40, Config.get().closePlaceReach));
+    double reach = Math.min(3.85, Math.max(3.45, Config.get().closePlaceReach));
     Optional<AtbEasyPlace.PlacementPlan> opt = easyPlace.solvePlacement(client.world, player, t.pos(), t.expected(), reach);
     return opt.isPresent() && !opt.get().needsSpoof();
   }
@@ -121,12 +121,42 @@ public final class AtbMovement {
     return spd;
   }
 
+  public static void snapAimExactGcd(MinecraftClient c, ClientPlayerEntity p, Vec3d targetPt) {
+    if (c == null || p == null || targetPt == null) return;
+    Vec3d eye = p.getEyePos();
+    double dx = targetPt.x - eye.x, dy = targetPt.y - eye.y, dz = targetPt.z - eye.z;
+    double horiz = Math.hypot(dx, dz);
+    if (horiz < 1e-5 && Math.abs(dy) < 1e-5) return;
+
+    float targetYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+    float targetPitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
+
+    double sens = c.options.getMouseSensitivity().getValue();
+    double f = sens * 0.6 + 0.2;
+    double gcd = Math.max(0.005, f * f * f * 1.2);
+
+    float dyaw = MathHelper.wrapDegrees(targetYaw - p.getYaw());
+    float dpitch = MathHelper.clamp(targetPitch, -89.4f, 89.4f) - p.getPitch();
+
+    float stepY = (float) (Math.round(dyaw / gcd) * gcd);
+    float stepP = (float) (Math.round(dpitch / gcd) * gcd);
+
+    p.setYaw(p.getYaw() + stepY);
+    p.setPitch(MathHelper.clamp(p.getPitch() + stepP, -89.4f, 89.4f));
+  }
+
   public static boolean executeSmartPlace(
     MinecraftClient c, ClientPlayerEntity p, AtbEasyPlace.PlacementPlan plan,
     BlockState expected, LegitRotator rotator, HumanDelay delay
   ) {
     double rayReach = Math.min(4.0, Math.max(3.6, Config.get().maxPlaceReach));
     BlockHitResult hit = rotator.verifyLegitRaycast(c, plan.supportPos(), plan.supportFace(), rayReach);
+
+    if (hit == null && AtbEasyPlace.hitsExactFace(c.world, p, p.getEyePos(), plan.hitPoint(), plan.supportPos(), plan.supportFace(), rayReach)) {
+      rotator.cancel();
+      snapAimExactGcd(c, p, plan.hitPoint());
+      hit = rotator.verifyLegitRaycast(c, plan.supportPos(), plan.supportFace(), rayReach);
+    }
     if (hit == null) return false;
 
     boolean needsDir = !plan.isFluidPlace() && AtbSpoofPipeline.needsOrientation(expected);
@@ -352,7 +382,7 @@ public final class AtbMovement {
       AtbEasyPlace.internalPlacing = false;
     }
     if (res.isAccepted()) player.swingHand(Hand.MAIN_HAND);
-    delay.markActed(HumanDelay.ActionType.PLACE_BLOCK);
+    if (delay != null) delay.markActed(HumanDelay.ActionType.PLACE_BLOCK);
     return res.isAccepted();
   }
 
