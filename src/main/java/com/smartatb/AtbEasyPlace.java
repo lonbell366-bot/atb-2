@@ -7,6 +7,7 @@ import com.smartatb.AtbCore.LegitRotator;
 import com.smartatb.AtbLitematica.LayerPlanner;
 import com.smartatb.AtbWorld.BuildEngine;
 import net.minecraft.block.*;
+import net.minecraft.block.enums.BlockFace;
 import net.minecraft.block.enums.BlockHalf;
 import net.minecraft.block.enums.SlabType;
 import net.minecraft.client.MinecraftClient;
@@ -31,7 +32,6 @@ import net.minecraft.world.World;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.ThreadLocalRandom;
 
 public final class AtbEasyPlace {
 
@@ -39,11 +39,12 @@ public final class AtbEasyPlace {
   private static BuildEngine activeEngine = null;
 
   private static final double[][] UV_FULL = {
-    {0.50, 0.50}, {0.50, 0.74}, {0.70, 0.70}, {0.30, 0.70},
-    {0.70, 0.50}, {0.30, 0.50}, {0.70, 0.30}, {0.30, 0.30}, {0.50, 0.26}
+    {0.50, 0.50}, {0.50, 0.70}, {0.50, 0.30},
+    {0.70, 0.50}, {0.30, 0.50}, {0.68, 0.68},
+    {0.32, 0.68}, {0.68, 0.32}, {0.32, 0.32}
   };
-  private static final double[][] UV_TOP = {{0.50, 0.74}, {0.70, 0.76}, {0.30, 0.76}, {0.50, 0.80}};
-  private static final double[][] UV_BOT = {{0.50, 0.26}, {0.70, 0.24}, {0.30, 0.24}, {0.50, 0.20}};
+  private static final double[][] UV_TOP = {{0.50, 0.74}, {0.66, 0.74}, {0.34, 0.74}, {0.50, 0.82}};
+  private static final double[][] UV_BOT = {{0.50, 0.26}, {0.66, 0.26}, {0.34, 0.26}, {0.50, 0.18}};
 
   public record PlacementPlan(
     BlockPos targetPos, BlockPos supportPos, Direction supportFace, Vec3d hitPoint,
@@ -99,7 +100,7 @@ public final class AtbEasyPlace {
     MinecraftClient client = MinecraftClient.getInstance();
     if (client == null || client.world == null || client.getNetworkHandler() == null) return false;
     if (activeEngine != null && activeEngine.isRunning()) return false;
-    if (AtbSpoofPipeline.isBusy() || AtbSpoofPipeline.isCoolingDown()) return true;
+    if (AtbSpoofPipeline.isBusy()) return true;
 
     BlockPos hitPos = hit.getBlockPos();
     BlockState hitState = client.world.getBlockState(hitPos);
@@ -108,13 +109,15 @@ public final class AtbEasyPlace {
     BlockState expected = lookupSchematicState(placePos);
     if (expected == null || expected.isAir()) return false;
 
-    Item needed = LayerPlanner.getRequiredItem(expected, client.world.getBlockState(placePos));
+    BlockState curAtPlace = client.world.getBlockState(placePos);
+    if (LayerPlanner.isMatch(curAtPlace, expected)) return true;
+
+    Item needed = LayerPlanner.getRequiredItem(expected, curAtPlace);
     if (needed == Items.AIR) return false;
 
     int oldSlot = InvHelper.getSelectedSlot(player.getInventory());
     if (!player.getStackInHand(hand).isOf(needed)) {
       if (hand != Hand.MAIN_HAND || !Config.get().easyPlaceAutoPullFromInventory) return false;
-
       int hotbarIdx = -1;
       for (int i = 0; i < 9; i++) {
         if (player.getInventory().getStack(i).isOf(needed)) { hotbarIdx = i; break; }
@@ -132,22 +135,61 @@ public final class AtbEasyPlace {
     ItemStack held = player.getStackInHand(hand);
     if (!(held.getItem() instanceof BlockItem)) return false;
 
-    if (AtbSpoofPipeline.isCurrentViewRobust(player, hand, held, hit, expected, 2.0f)) {
+    BlockHitResult fixedHit = adjustHitForSchematicHalf(hit, expected);
+    boolean hitModified = (fixedHit != hit);
+
+    if (!hitModified && AtbSpoofPipeline.isCurrentViewRobust(player, hand, held, fixedHit, expected, 3.0f)) {
       if (activeEngine != null) activeEngine.getEasyPlace().scheduleSwapBack(client, oldSlot);
       return false;
     }
 
-    if (!Config.get().allowSpoofFacing) return true;
+    if (!Config.get().allowSpoofFacing) return false;
 
-    AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(player, hand, held, hit, expected);
-    if (rot == null) return true;
+    AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(player, hand, held, fixedHit, expected);
+    if (rot == null) {
+      Optional<PlacementPlan> alt = (activeEngine != null)
+        ? activeEngine.getEasyPlace().solvePlacement(client.world, player, placePos, expected, 4.4)
+        : Optional.empty();
+      if (alt.isEmpty()) return false;
+      PlacementPlan ap = alt.get();
+      fixedHit = new BlockHitResult(ap.hitPoint(), ap.supportFace(), ap.supportPos(), false);
+      rot = AtbSpoofPipeline.solveForPlayer(player, hand, held, fixedHit, expected);
+      if (rot == null) return false;
+    }
 
     Runnable doneCb = (activeEngine != null)
       ? () -> activeEngine.getEasyPlace().scheduleSwapBack(client, oldSlot)
       : null;
-    AtbSpoofPipeline.enqueue(player, hand, hit, rot, placePos, expected, false,
+
+    if (!hitModified && AtbSpoofPipeline.isCurrentViewRobust(player, hand, held, fixedHit, expected, 3.0f)) {
+      if (doneCb != null) doneCb.run();
+      return false;
+    }
+    if (hitModified && AtbSpoofPipeline.isCurrentViewRobust(player, hand, held, fixedHit, expected, 3.0f)) {
+      boolean ok = AtbMovement.placeHit(client, player, fixedHit, placePos, expected, false,
+        activeEngine != null ? activeEngine.getDelay() : null);
+      if (ok && doneCb != null) doneCb.run();
+      return true;
+    }
+
+    AtbSpoofPipeline.enqueue(player, hand, fixedHit, rot, placePos, expected, false,
       activeEngine != null ? activeEngine.getDelay() : null, doneCb);
     return true;
+  }
+
+  private static BlockHitResult adjustHitForSchematicHalf(BlockHitResult hit, BlockState expected) {
+    Boolean upper = resolveUpperHalf(expected);
+    if (upper == null || hit.getSide().getAxis().isVertical()) return hit;
+    Vec3d pos = hit.getPos();
+    BlockPos bp = hit.getBlockPos();
+    double localY = pos.y - bp.getY();
+    if (upper && localY <= 0.52) {
+      return new BlockHitResult(new Vec3d(pos.x, bp.getY() + 0.76, pos.z), hit.getSide(), bp, hit.isInsideBlock());
+    }
+    if (!upper && localY >= 0.48) {
+      return new BlockHitResult(new Vec3d(pos.x, bp.getY() + 0.24, pos.z), hit.getSide(), bp, hit.isInsideBlock());
+    }
+    return hit;
   }
 
   private static BlockState lookupSchematicState(BlockPos pos) {
@@ -207,7 +249,7 @@ public final class AtbEasyPlace {
     Item item = expected.getBlock().asItem();
     ItemStack testStack = (item != Items.AIR) ? new ItemStack(item) : ItemStack.EMPTY;
     Boolean upper = resolveUpperHalf(expected);
-    double[] vSamples = (upper == null) ? new double[]{0.50, 0.74} : (upper ? new double[]{0.76} : new double[]{0.24});
+    double[] vSamples = (upper == null) ? new double[]{0.50, 0.72} : (upper ? new double[]{0.76} : new double[]{0.24});
     int bestQuality = 0;
 
     for (Direction nDir : getAllowedSupportNeighbors(expected)) {
@@ -226,7 +268,7 @@ public final class AtbEasyPlace {
         if (!testStack.isEmpty()) {
           BlockHitResult fakeHit = new BlockHitResult(pt, face, sup, false);
           float yaw = lookYaw(eye, pt), pitch = lookPitch(eye, pt);
-          if (AtbSpoofPipeline.isAngleRobust(player, Hand.MAIN_HAND, testStack, fakeHit, expected, yaw, pitch, 4.0f)) {
+          if (AtbSpoofPipeline.isAngleRobust(player, Hand.MAIN_HAND, testStack, fakeHit, expected, yaw, pitch, 4.5f)) {
             return 2;
           }
         }
@@ -270,12 +312,12 @@ public final class AtbEasyPlace {
 
     Boolean upper = resolveUpperHalf(expected);
     double[][] uvs = (upper == null) ? UV_FULL : (upper ? UV_TOP : UV_BOT);
-    ThreadLocalRandom rng = ThreadLocalRandom.current();
     boolean needsDir = AtbSpoofPipeline.needsOrientation(expected);
     Item item = expected.getBlock().asItem();
     ItemStack testStack = (item != Items.AIR) ? new ItemStack(item) : ItemStack.EMPTY;
 
-    PlacementPlan spoofFallback = null;
+    PlacementPlan bestPlan = null;
+    double bestScore = -1e9;
 
     for (Direction nDir : getAllowedSupportNeighbors(expected)) {
       BlockPos sup = targetPos.offset(nDir);
@@ -284,31 +326,58 @@ public final class AtbEasyPlace {
       if (upper != null && (face == Direction.UP || face == Direction.DOWN)
         && !((face == Direction.DOWN && upper) || (face == Direction.UP && !upper))) continue;
 
-      boolean mustSneak = Config.get().sneakBeforePlace || isInteractiveBlock(world, sup);
+      boolean interactive = isInteractiveBlock(world, sup);
+      boolean mustSneak = Config.get().sneakBeforePlace || interactive;
+
       for (double[] uv : uvs) {
-        double u = MathHelper.clamp(uv[0] + rng.nextDouble(-0.015, 0.015), 0.22, 0.78);
-        double v = MathHelper.clamp(uv[1] + rng.nextDouble(-0.015, 0.015), 0.22, 0.78);
+        double u = uv[0], v = uv[1];
         Vec3d pt = LegitRotator.facePoint(sup, face, u, v);
-        if (eye.squaredDistanceTo(pt) > effReach * effReach) continue;
+        double d2 = eye.squaredDistanceTo(pt);
+        if (d2 > effReach * effReach) continue;
         if (!hitsExactFace(world, player, eye, pt, sup, face, effReach)) continue;
 
-        if (!needsDir) {
-          return Optional.of(new PlacementPlan(targetPos, sup, face, pt, mustSneak, false, false));
-        }
-
-        if (!testStack.isEmpty()) {
+        boolean planNeedsSpoof = false;
+        if (needsDir && !testStack.isEmpty()) {
           BlockHitResult testHit = new BlockHitResult(pt, face, sup, false);
           float yaw = lookYaw(eye, pt), pitch = lookPitch(eye, pt);
-          if (AtbSpoofPipeline.isAngleRobust(player, Hand.MAIN_HAND, testStack, testHit, expected, yaw, pitch, 4.0f)) {
-            return Optional.of(new PlacementPlan(targetPos, sup, face, pt, mustSneak, false, false));
+          boolean legitOk = AtbSpoofPipeline.isAngleRobust(player, Hand.MAIN_HAND, testStack, testHit, expected, yaw, pitch, 4.5f);
+          if (!legitOk) {
+            if (!Config.get().allowSpoofFacing) continue;
+            if (AtbSpoofPipeline.solveForPlayer(player, Hand.MAIN_HAND, testStack, testHit, expected) == null) continue;
+            planNeedsSpoof = true;
           }
         }
-        if (spoofFallback == null && Config.get().allowSpoofFacing) {
-          spoofFallback = new PlacementPlan(targetPos, sup, face, pt, mustSneak, false, true);
+
+        int clearNeighbors = countClearUvNeighbors(world, player, eye, sup, face, u, v, effReach);
+        double centerDist = Math.hypot(u - 0.5, v - 0.5);
+        double score = (planNeedsSpoof ? 0.0 : 120.0)
+          + clearNeighbors * 12.0
+          - centerDist * 20.0
+          - Math.sqrt(d2) * 3.0
+          - (interactive ? 6.0 : 0.0)
+          + (face == Direction.UP ? 4.0 : 0.0);
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestPlan = new PlacementPlan(targetPos, sup, face, pt, mustSneak, false, planNeedsSpoof);
         }
       }
     }
-    return Optional.ofNullable(spoofFallback);
+    return Optional.ofNullable(bestPlan);
+  }
+
+  private static int countClearUvNeighbors(
+    ClientWorld w, ClientPlayerEntity p, Vec3d eye, BlockPos sup, Direction face, double u, double v, double reach
+  ) {
+    int ok = 0;
+    double[][] offs = {{0.09, 0}, {-0.09, 0}, {0, 0.09}, {0, -0.09}};
+    for (double[] o : offs) {
+      double nu = MathHelper.clamp(u + o[0], 0.08, 0.92);
+      double nv = MathHelper.clamp(v + o[1], 0.08, 0.92);
+      Vec3d pt = LegitRotator.facePoint(sup, face, nu, nv);
+      if (eye.squaredDistanceTo(pt) <= reach * reach && hitsExactFace(w, p, eye, pt, sup, face, reach)) ok++;
+    }
+    return ok;
   }
 
   private static float lookYaw(Vec3d eye, Vec3d pt) {
@@ -345,7 +414,7 @@ public final class AtbEasyPlace {
     return Optional.empty();
   }
 
-  private static boolean hitsExactFace(ClientWorld w, ClientPlayerEntity p, Vec3d eye, Vec3d pt, BlockPos sup, Direction face, double maxReach) {
+  public static boolean hitsExactFace(ClientWorld w, ClientPlayerEntity p, Vec3d eye, Vec3d pt, BlockPos sup, Direction face, double maxReach) {
     Vec3d end = eye.add(pt.subtract(eye).normalize().multiply(maxReach));
     BlockHitResult hit = w.raycast(new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, p));
     return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(sup) && hit.getSide() == face;
@@ -393,12 +462,12 @@ public final class AtbEasyPlace {
     }
 
     BlockHitResult hit = new BlockHitResult(plan.hitPoint(), plan.supportFace(), plan.supportPos(), false);
-    if (Config.get().allowSpoofFacing && !plan.isFluidPlace()) {
+    if (Config.get().allowSpoofFacing && !plan.isFluidPlace() && AtbSpoofPipeline.needsOrientation(expected)) {
       AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(
         client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected
       );
       if (rot != null && !AtbSpoofPipeline.isServerViewRobust(
-        client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected, 2.0f
+        client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected, 3.0f
       )) {
         AtbSpoofPipeline.enqueue(client.player, Hand.MAIN_HAND, hit, rot, targetPos, expected, false, delay,
           () -> scheduleSwapBack(client, oldSlot));
@@ -448,6 +517,14 @@ public final class AtbEasyPlace {
     }
     if (b instanceof RodBlock && s.contains(Properties.FACING)) return List.of(s.get(Properties.FACING).getOpposite());
     if (b instanceof WallTorchBlock && s.contains(Properties.HORIZONTAL_FACING)) return List.of(s.get(Properties.HORIZONTAL_FACING).getOpposite());
+    if (b instanceof LadderBlock && s.contains(Properties.HORIZONTAL_FACING)) return List.of(s.get(Properties.HORIZONTAL_FACING).getOpposite());
+    if (b instanceof TripwireHookBlock && s.contains(Properties.HORIZONTAL_FACING)) return List.of(s.get(Properties.HORIZONTAL_FACING).getOpposite());
+    if (s.contains(Properties.BLOCK_FACE)) {
+      BlockFace bf = s.get(Properties.BLOCK_FACE);
+      if (bf == BlockFace.FLOOR) return List.of(Direction.DOWN);
+      if (bf == BlockFace.CEILING) return List.of(Direction.UP);
+      if (s.contains(Properties.HORIZONTAL_FACING)) return List.of(s.get(Properties.HORIZONTAL_FACING).getOpposite());
+    }
     if (s.contains(Properties.AXIS)) {
       return switch (s.get(Properties.AXIS)) {
         case X -> List.of(Direction.WEST, Direction.EAST);
