@@ -17,10 +17,15 @@ public final class AtbPathfinder {
     ClientWorld world, ClientPlayerEntity player, BlockPos start,
     BlockPos target, BlockState expected, boolean needsBreak, int buildLayerY
   ) {
-    double reach = Math.max(4.0, Config.get().maxPlaceReach);
+    boolean targetHasWater = world.isChunkLoaded(target.getX() >> 4, target.getZ() >> 4)
+      && !world.getBlockState(target).getFluidState().isEmpty();
+    double reach = targetHasWater
+      ? Math.min(3.35, Math.max(3.00, Config.get().closePlaceReach))
+      : Math.min(3.60, Math.max(3.20, Config.get().closePlaceReach));
+
     boolean startOnTop = start.getY() >= buildLayerY + 1;
     if (startOnTop) {
-      List<BlockPos> onTop = search(world, player, start, target, expected, needsBreak, reach, buildLayerY + 1, buildLayerY, false, 2600);
+      List<BlockPos> onTop = search(world, player, start, target, expected, needsBreak, reach, buildLayerY + 1, buildLayerY, false, 2400);
       if (!onTop.isEmpty()) return onTop;
     }
 
@@ -49,7 +54,7 @@ public final class AtbPathfinder {
     Node bestSpoofFallback = null;
     int extraStepsAfterFallback = 0;
     boolean targetLoaded = world.isChunkLoaded(target.getX() >> 4, target.getZ() >> 4);
-    double maxCheckD2 = (reach + 0.6) * (reach + 0.6);
+    double maxCheckD2 = (reach + 0.45) * (reach + 0.45);
 
     int steps = 0;
     while (!open.isEmpty() && steps++ < maxSteps) {
@@ -73,7 +78,7 @@ public final class AtbPathfinder {
         }
       }
 
-      if (bestSpoofFallback != null && ++extraStepsAfterFallback >= 220) {
+      if (bestSpoofFallback != null && ++extraStepsAfterFallback >= 35) {
         return smoothPath(world, rebuild(bestSpoofFallback));
       }
 
