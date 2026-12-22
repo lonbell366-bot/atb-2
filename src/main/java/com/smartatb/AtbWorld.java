@@ -45,7 +45,7 @@ public final class AtbWorld {
     private AtbEasyPlace.PlacementPlan plan;
     private List<BlockPos> path = List.of();
     private int pathIdx = 0, aimRetry = 0, repath = 0, postRotTicks = 0, crouchTicks = 0, inPlaceRetry = 0;
-    private long verifyMs = 0L, moveChkMs = 0L, peekMs = 0L, breakMs = 0L;
+    private long verifyMs = 0L, moveChkMs = 0L, peekMs = 0L, breakMs = 0L, selectHoldUntilMs = 0L;
     private double lastX = 0, lastZ = 0;
     private String status = "Paused (Bam F10 de xay)";
 
@@ -64,7 +64,7 @@ public final class AtbWorld {
 
     public void setRunning(boolean run, MinecraftClient client) {
       if (!run) {
-        running = false; task = null; plan = null;
+        running = false; task = null; plan = null; selectHoldUntilMs = 0L;
         invPull.abort(client); orderRestock.abort(client); sellBuckets.abort(client); autoEat.stopEating(client);
         AtbMovement.stopMove(client, true); rotator.cancel(); AtbSpoofPipeline.reset();
         if (client != null && client.interactionManager != null) client.interactionManager.cancelBlockBreaking();
@@ -76,7 +76,7 @@ public final class AtbWorld {
         if (client.player != null) client.player.sendMessage(Text.literal("§c[SmartATB] Chua bat schematic trong Litematica."), false);
         return;
       }
-      running = true; task = null; plan = null;
+      running = true; task = null; plan = null; selectHoldUntilMs = 0L;
       AtbSpoofPipeline.reset(); AtbDiagnostics.onSessionStart();
       state = State.SELECT; status = "Dang xay...";
     }
@@ -118,11 +118,11 @@ public final class AtbWorld {
     }
 
     private void handleSelect(MinecraftClient c, ClientPlayerEntity p, long now) {
-      if (AtbSpoofPipeline.isCoolingDown()) return;
+      if (AtbSpoofPipeline.isCoolingDown() || now < selectHoldUntilMs) return;
       int y = planner.getCurrentY();
 
       Item priorityMiss = planner.findPriorityMissingItem(c.world, p.getBlockPos(), p.getInventory(), orderRestock::isOnCooldown);
-      if (Config.get().autoOrderRestockEnabled && priorityMiss != null
+      if (Config.get().autoOrderRestockEnabled && priorityMiss != null && !LayerPlanner.isBucketItem(priorityMiss)
         && InvHelper.countEmptySlots(p.getInventory()) > Config.get().orderMinFreeSlotsToKeep) {
         Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, p.getBlockPos(), p.getInventory(), orderRestock::isOnCooldown);
         if (!m.isEmpty() && orderRestock.startRestockForLayer(m)) {
@@ -138,11 +138,17 @@ public final class AtbWorld {
           if (Config.get().autoOrderRestockEnabled && orderRestock.startRestockForLayer(m)) { status = "Thieu " + m.size() + " loai -> /order"; return; }
           AtbDiagnostics.reportMissingMaterials(m, y, p.getBlockPos()); status = "Thieu vat lieu tang Y=" + y; return;
         }
-        status = "Hoan thanh / Cho tang Y=" + y; return;
+        status = "Cho/Thieu xo nuoc tang Y=" + y;
+        selectHoldUntilMs = now + 450L;
+        return;
       }
 
       LayerPlanner.Task t = next.get();
-      if (!t.needsBreak() && AtbMovement.entityBlocking(c, t.pos())) { planner.defer(t.pos(), 1800L); return; }
+      if (!t.needsBreak() && AtbMovement.entityBlocking(c, t.pos())) {
+        planner.defer(t.pos(), 1800L);
+        selectHoldUntilMs = now + 180L;
+        return;
+      }
       startTask(c, p, t, now);
     }
 
@@ -300,7 +306,7 @@ public final class AtbWorld {
         failTask(task.pos()); return;
       }
       if (Config.get().verifyServerBlockState) {
-        verifyMs = now + (AtbSpoofPipeline.isBusy() ? 240L : 0L);
+        verifyMs = now + (AtbSpoofPipeline.isBusy() ? 160L : 0L);
         state = State.VERIFYING;
       } else {
         doneTask();
@@ -391,7 +397,9 @@ public final class AtbWorld {
       if (path.isEmpty() || pathIdx >= path.size()) {
         if (p.getBlockPos().getY() == t.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(t.pos()) <= 4.5) { peekMs = now; state = State.EDGE_PEEK; return; }
         AtbDiagnostics.warn("KHONG_DUONG", "Khong tim duoc cho dung dat: " + bName(t), t.pos());
-        planner.defer(t.pos(), 8000L); task = null; state = State.SELECT;
+        planner.defer(t.pos(), 8000L);
+        selectHoldUntilMs = now + 220L;
+        task = null; state = State.SELECT;
       } else state = State.WALKING;
     }
 
@@ -407,7 +415,12 @@ public final class AtbWorld {
       state = State.SELECT;
     }
 
-    private void failTask(BlockPos pos) { planner.recordFail(pos); task = null; plan = null; state = State.SELECT; }
+    private void failTask(BlockPos pos) {
+      planner.recordFail(pos);
+      selectHoldUntilMs = System.currentTimeMillis() + 200L;
+      task = null; plan = null;
+      state = State.SELECT;
+    }
 
     public LayerPlanner getPlanner() { return planner; }
     public AtbEasyPlace getEasyPlace() { return easyPlace; }
