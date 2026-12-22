@@ -198,6 +198,7 @@ public final class AtbAutoTasks {
     private final Map<Item, Long> itemCooldown = new HashMap<>();
     private State state = State.IDLE;
     private Item curItem = null;
+    private boolean urgentMode = false;
     private int curTargetTotal = 0, curWantAdd = 0, startCount = 0;
     private int prevSyncId = -1, pageMoves = 0, retryCount = 0;
     private String prevTitle = "";
@@ -214,20 +215,39 @@ public final class AtbAutoTasks {
       return item != null && itemCooldown.getOrDefault(item, 0L) > System.currentTimeMillis();
     }
 
-    public boolean startRestockForLayer(Map<Item, Integer> missingByItem) {
-      if (isActive() || missingByItem.isEmpty()) return false;
+    public static boolean hasRoomFor(PlayerInventory inv, Item item, boolean urgent) {
+      if (inv == null || item == null || item == Items.AIR) return false;
+      int empty = InvHelper.countEmptySlots(inv);
+      if (urgent) {
+        if (empty >= 1) return true;
+        for (int i = 0; i < 36; i++) {
+          ItemStack st = inv.getStack(i);
+          if (!st.isEmpty() && st.isOf(item) && st.getCount() < st.getMaxCount()) return true;
+        }
+        return false;
+      }
+      return empty > Config.get().orderMinFreeSlotsToKeep;
+    }
+
+    public boolean startRestockForLayer(PlayerInventory inv, Map<Item, Integer> missingByItem, boolean urgent) {
+      if (isActive() || missingByItem.isEmpty() || inv == null) return false;
       long now = System.currentTimeMillis();
       queue.clear();
       for (var e : missingByItem.entrySet()) {
-        if (e.getKey() != Items.AIR && e.getValue() > 0 && itemCooldown.getOrDefault(e.getKey(), 0L) <= now) {
-          queue.put(e.getKey(), e.getValue());
+        Item it = e.getKey();
+        if (it != Items.AIR && e.getValue() > 0
+          && itemCooldown.getOrDefault(it, 0L) <= now
+          && hasRoomFor(inv, it, urgent)) {
+          queue.put(it, e.getValue());
         }
       }
-      return !queue.isEmpty() && advanceNextItem(null);
+      if (queue.isEmpty()) return false;
+      this.urgentMode = urgent;
+      return advanceNextItem(null);
     }
 
     public void abort(MinecraftClient c) {
-      closeScreen(c); queue.clear(); curItem = null; state = State.IDLE;
+      closeScreen(c); queue.clear(); curItem = null; urgentMode = false; state = State.IDLE;
     }
 
     public void tick(MinecraftClient c, HumanDelay delay) {
@@ -253,7 +273,10 @@ public final class AtbAutoTasks {
             startCount = have;
             curTargetTotal = have + Math.max(1, curWantAdd);
           }
-          if (have >= curTargetTotal || InvHelper.countEmptySlots(p.getInventory()) <= Config.get().orderMinFreeSlotsToKeep) {
+          if (have >= curTargetTotal || !hasRoomFor(p.getInventory(), curItem, urgentMode)) {
+            if (!hasRoomFor(p.getInventory(), curItem, urgentMode)) {
+              itemCooldown.put(curItem, now + 8_000L);
+            }
             if (!advanceNextItem(p)) state = State.IDLE;
             return;
           }
@@ -330,7 +353,7 @@ public final class AtbAutoTasks {
           if (title.contains("collect") || (expectCollectNext && topSize == 45)) {
             expectCollectNext = false;
             int have = InvHelper.countItem(p.getInventory(), curItem);
-            if (have >= curTargetTotal || InvHelper.countEmptySlots(p.getInventory()) <= Config.get().orderMinFreeSlotsToKeep) {
+            if (have >= curTargetTotal || !hasRoomFor(p.getInventory(), curItem, urgentMode)) {
               delay.markActed(HumanDelay.ActionType.GUI_CLOSE_WAIT);
               transition(State.WAIT_CLOSE);
               return;
@@ -442,7 +465,7 @@ public final class AtbAutoTasks {
     }
 
     private boolean advanceNextItem(ClientPlayerEntity p) {
-      if (queue.isEmpty()) { curItem = null; state = State.IDLE; return false; }
+      if (queue.isEmpty()) { curItem = null; urgentMode = false; state = State.IDLE; return false; }
       var it = queue.entrySet().iterator();
       var next = it.next();
       it.remove();
@@ -535,6 +558,11 @@ public final class AtbAutoTasks {
     public boolean shouldTrigger(ClientPlayerEntity p) {
       return Config.get().autoSellBucketsEnabled && p != null
         && InvHelper.countItem(p.getInventory(), Items.BUCKET) >= Config.get().emptyBucketSellThreshold;
+    }
+
+    public boolean hasAnyEmptyBucket(ClientPlayerEntity p) {
+      return Config.get().autoSellBucketsEnabled && p != null
+        && InvHelper.countItem(p.getInventory(), Items.BUCKET) > 0;
     }
 
     public void start() { transition(State.SEND_SELL); }
