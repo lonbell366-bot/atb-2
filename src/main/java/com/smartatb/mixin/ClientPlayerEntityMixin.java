@@ -14,21 +14,37 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class ClientPlayerEntityMixin {
 
   @Unique private boolean smartatb$spoofed;
+  @Unique private boolean smartatb$nudgedReal;
   @Unique private float smartatb$savedYaw;
   @Unique private float smartatb$savedPitch;
-  @Unique private float smartatb$appliedYaw;
-  @Unique private float smartatb$appliedPitch;
   @Unique private boolean smartatb$nudgeFlip;
 
   @Inject(method = "sendMovementPackets", at = @At("HEAD"))
   private void smartatb$beforeMovementPackets(CallbackInfo ci) {
     this.smartatb$spoofed = false;
-    AtbSpoofPipeline.RotTarget target = AtbSpoofPipeline.peekSpoofRotation();
-    if (target == null) return;
+    this.smartatb$nudgedReal = false;
 
     ClientPlayerEntity self = (ClientPlayerEntity) (Object) this;
     MinecraftClient mc = MinecraftClient.getInstance();
-    if (self.hasVehicle() || (mc != null && mc.getCameraEntity() != self)) {
+    boolean badCam = self.hasVehicle() || (mc != null && mc.getCameraEntity() != self);
+
+    if (AtbSpoofPipeline.needsRealAimPacket()) {
+      if (badCam) {
+        AtbSpoofPipeline.onMovementPacketSent(false, self.getYaw(), self.getPitch());
+        return;
+      }
+      this.smartatb$savedYaw = self.getYaw();
+      this.smartatb$savedPitch = self.getPitch();
+      float nudge = this.smartatb$nudgeFlip ? 0.02f : -0.02f;
+      this.smartatb$nudgeFlip = !this.smartatb$nudgeFlip;
+      self.setPitch(MathHelper.clamp(this.smartatb$savedPitch + nudge, -89.4f, 89.4f));
+      this.smartatb$nudgedReal = true;
+      return;
+    }
+
+    AtbSpoofPipeline.RotTarget target = AtbSpoofPipeline.peekSpoofRotation();
+    if (target == null) return;
+    if (badCam) {
       AtbSpoofPipeline.onMovementPacketSent(false, self.getYaw(), self.getPitch());
       return;
     }
@@ -41,8 +57,6 @@ public abstract class ClientPlayerEntityMixin {
     this.smartatb$nudgeFlip = !this.smartatb$nudgeFlip;
     float alignedPitch = MathHelper.clamp(target.pitch() + nudge, -89.4f, 89.4f);
 
-    this.smartatb$appliedYaw = alignedYaw;
-    this.smartatb$appliedPitch = alignedPitch;
     self.setYaw(alignedYaw);
     self.setPitch(alignedPitch);
     this.smartatb$spoofed = true;
@@ -51,13 +65,20 @@ public abstract class ClientPlayerEntityMixin {
   @Inject(method = "sendMovementPackets", at = @At("RETURN"))
   private void smartatb$afterMovementPackets(CallbackInfo ci) {
     ClientPlayerEntity self = (ClientPlayerEntity) (Object) this;
-    if (!this.smartatb$spoofed) {
-      AtbSpoofPipeline.recordServerRotation(self.getYaw(), self.getPitch());
+    if (this.smartatb$nudgedReal) {
+      self.setYaw(this.smartatb$savedYaw);
+      self.setPitch(this.smartatb$savedPitch);
+      this.smartatb$nudgedReal = false;
+      AtbSpoofPipeline.onRealAimPacketCycleFinished();
       return;
     }
-    self.setYaw(this.smartatb$savedYaw);
-    self.setPitch(this.smartatb$savedPitch);
-    this.smartatb$spoofed = false;
-    AtbSpoofPipeline.onMovementPacketSent(true, this.smartatb$appliedYaw, this.smartatb$appliedPitch);
+    if (this.smartatb$spoofed) {
+      self.setYaw(this.smartatb$savedYaw);
+      self.setPitch(this.smartatb$savedPitch);
+      this.smartatb$spoofed = false;
+      AtbSpoofPipeline.onMovementPacketSent(true, self.getYaw(), self.getPitch());
+      return;
+    }
+    AtbSpoofPipeline.recordServerRotation(self.getYaw(), self.getPitch());
   }
 }
