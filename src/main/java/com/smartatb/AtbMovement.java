@@ -54,6 +54,18 @@ public final class AtbMovement {
   public static boolean canPlaceNow(
     MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace
   ) {
+    return checkCanPlace(client, player, t, easyPlace, true);
+  }
+
+  public static boolean isLegitNoSpoofNow(
+    MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace
+  ) {
+    return checkCanPlace(client, player, t, easyPlace, false);
+  }
+
+  private static boolean checkCanPlace(
+    MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace, boolean allowSpoof
+  ) {
     BlockState act = client.world.getBlockState(t.pos());
     boolean isFluid = LayerPlanner.needsWaterBucketAction(act, t.expected())
       || LayerPlanner.needsDryBucketAction(act, t.expected());
@@ -63,23 +75,17 @@ public final class AtbMovement {
     boolean hasWater = !act.getFluidState().isEmpty();
     double reach = hasWater
       ? Math.min(3.40, Math.max(3.10, Config.get().closePlaceReach))
-      : Math.min(3.75, Math.max(3.40, Config.get().closePlaceReach));
+      : (allowSpoof
+          ? Math.min(3.80, Math.max(3.45, Config.get().closePlaceReach))
+          : Math.min(3.95, Math.max(3.75, Config.get().closePlaceReach)));
 
-    if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(t.pos())) > (reach + 0.35) * (reach + 0.35)) return false;
+    if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(t.pos())) > (reach + 0.45) * (reach + 0.45)) return false;
     if (t.needsBreak()) {
       return findVisibleBreakHit(client, player, t.pos(), reach) != null;
     }
     Optional<AtbEasyPlace.PlacementPlan> opt = easyPlace.solvePlacement(client.world, player, t.pos(), t.expected(), reach);
-    return opt.isPresent();
-  }
-
-  public static boolean isLegitNoSpoofNow(
-    MinecraftClient client, ClientPlayerEntity player, LayerPlanner.Task t, AtbEasyPlace easyPlace
-  ) {
-    if (t.needsBreak()) return true;
-    double reach = Math.min(3.85, Math.max(3.45, Config.get().closePlaceReach));
-    Optional<AtbEasyPlace.PlacementPlan> opt = easyPlace.solvePlacement(client.world, player, t.pos(), t.expected(), reach);
-    return opt.isPresent() && !opt.get().needsSpoof();
+    if (opt.isEmpty()) return false;
+    return allowSpoof || !opt.get().needsSpoof();
   }
 
   public static BlockHitResult findVisibleBreakHit(MinecraftClient c, ClientPlayerEntity p, BlockPos targetPos, double maxReach) {
@@ -149,7 +155,7 @@ public final class AtbMovement {
     MinecraftClient c, ClientPlayerEntity p, AtbEasyPlace.PlacementPlan plan,
     BlockState expected, LegitRotator rotator, HumanDelay delay
   ) {
-    double rayReach = Math.min(4.0, Math.max(3.6, Config.get().maxPlaceReach));
+    double rayReach = Math.min(4.10, Math.max(3.85, Config.get().maxPlaceReach));
     BlockHitResult hit = rotator.verifyLegitRaycast(c, plan.supportPos(), plan.supportFace(), rayReach);
 
     if (hit == null && AtbEasyPlace.hitsExactFace(c.world, p, p.getEyePos(), plan.hitPoint(), plan.supportPos(), plan.supportFace(), rayReach)) {
@@ -161,7 +167,7 @@ public final class AtbMovement {
 
     boolean needsDir = !plan.isFluidPlace() && AtbSpoofPipeline.needsOrientation(expected);
     if (needsDir) {
-      if (!AtbSpoofPipeline.isServerViewRobust(p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 3.0f)) {
+      if (!AtbSpoofPipeline.isServerViewRobust(p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 2.5f)) {
         if (!Config.get().allowSpoofFacing) return false;
         AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(
           p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected
