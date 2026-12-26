@@ -27,6 +27,7 @@ import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.util.shape.VoxelShape;
 import net.minecraft.world.RaycastContext;
 import net.minecraft.world.World;
 
@@ -61,8 +62,14 @@ public final class AtbEasyPlace {
     activeEngine = engine;
   }
 
+  public static boolean isNoSpoofGate(BlockState s) {
+    if (s == null) return false;
+    Block b = s.getBlock();
+    return b instanceof RepeaterBlock || b instanceof ComparatorBlock;
+  }
+
   public static boolean shouldFakeSneakForHit(ClientPlayerEntity player, BlockHitResult hit) {
-    if (player == null || hit == null) return false;
+    if (player == null || hit == null || AtbMovement.isBotAdjusting()) return false;
     MinecraftClient client = MinecraftClient.getInstance();
     if (client == null || client.world == null) return false;
     boolean botRunning = (activeEngine != null && activeEngine.isRunning());
@@ -135,6 +142,11 @@ public final class AtbEasyPlace {
     ItemStack held = player.getStackInHand(hand);
     if (!(held.getItem() instanceof BlockItem)) return false;
 
+    if (isNoSpoofGate(expected)) {
+      if (activeEngine != null) activeEngine.getEasyPlace().scheduleSwapBack(client, oldSlot);
+      return false;
+    }
+
     BlockHitResult fixedHit = adjustHitForSchematicHalf(hit, expected);
     boolean hitModified = (fixedHit != hit);
 
@@ -201,9 +213,54 @@ public final class AtbEasyPlace {
     return (activeEngine != null) ? activeEngine.getPlanner().getExpected(pos) : null;
   }
 
+  public static BlockHitResult findVisibleTargetHit(
+    ClientWorld world, ClientPlayerEntity player, Vec3d eye, BlockPos targetPos, double maxReach
+  ) {
+    if (world == null || player == null || eye == null || targetPos == null) return null;
+    BlockState st = world.getBlockState(targetPos);
+    if (st.isAir()) return null;
+
+    Box box;
+    try {
+      VoxelShape shape = st.getOutlineShape(world, targetPos);
+      box = shape.isEmpty() ? new Box(0, 0, 0, 1, 1, 1) : shape.getBoundingBox();
+    } catch (Throwable ignored) {
+      box = new Box(0, 0, 0, 1, 1, 1);
+    }
+
+    double cx = targetPos.getX() + (box.minX + box.maxX) * 0.5;
+    double cy = targetPos.getY() + (box.minY + box.maxY) * 0.5;
+    double cz = targetPos.getZ() + (box.minZ + box.maxZ) * 0.5;
+
+    Vec3d[] pts = new Vec3d[]{
+      new Vec3d(cx, targetPos.getY() + box.maxY - 0.01, cz),
+      new Vec3d(cx, cy, cz),
+      new Vec3d(targetPos.getX() + box.minX + 0.01, cy, cz),
+      new Vec3d(targetPos.getX() + box.maxX - 0.01, cy, cz),
+      new Vec3d(cx, cy, targetPos.getZ() + box.minZ + 0.01),
+      new Vec3d(cx, cy, targetPos.getZ() + box.maxZ - 0.01),
+      new Vec3d(cx, targetPos.getY() + box.minY + 0.01, cz)
+    };
+
+    for (Vec3d pt : pts) {
+      if (eye.squaredDistanceTo(pt) > maxReach * maxReach) continue;
+      Vec3d dir = pt.subtract(eye);
+      double len = dir.length();
+      if (len < 1e-4) continue;
+      Vec3d end = eye.add(dir.multiply(Math.min(maxReach, len + 0.35) / len));
+      BlockHitResult hit = world.raycast(
+        new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, player)
+      );
+      if (hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(targetPos)) {
+        return hit;
+      }
+    }
+    return null;
+  }
+
   public static int evalStandSpot(
     ClientWorld world, ClientPlayerEntity player, BlockPos standFeet,
-    BlockPos targetPos, BlockState expected, boolean needsBreak, double maxReach
+    BlockPos targetPos, BlockState expected, boolean needsBreak, boolean needsAdjust, double maxReach
   ) {
     if (world == null || player == null || standFeet == null || targetPos == null) return 0;
     if (standFeet.equals(targetPos) || standFeet.up().equals(targetPos)) return 0;
@@ -211,29 +268,19 @@ public final class AtbEasyPlace {
     boolean targetHasWater = !world.getBlockState(targetPos).getFluidState().isEmpty();
     double effReach = targetHasWater ? Math.min(maxReach, 3.35) : Math.min(maxReach, 3.95);
 
-    double eyeH = (!needsBreak && Config.get().sneakBeforePlace) ? 1.27 : 1.62;
+    double eyeH = (!needsBreak && !needsAdjust && Config.get().sneakBeforePlace) ? 1.27 : 1.62;
     Vec3d eye = new Vec3d(standFeet.getX() + 0.5, standFeet.getY() + eyeH, standFeet.getZ() + 0.5);
     if (eye.squaredDistanceTo(Vec3d.ofCenter(targetPos)) > (effReach + 0.55) * (effReach + 0.55)) return 0;
 
-    if (needsBreak) {
-      for (Direction f : new Direction[]{Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.DOWN}) {
-        Vec3d pt = LegitRotator.facePoint(targetPos, f, 0.5, 0.5);
-        if (eye.squaredDistanceTo(pt) <= effReach * effReach && hitsExactFace(world, player, eye, pt, targetPos, f, effReach)) {
-          return 2;
-        }
-      }
-      return 0;
+    if (needsBreak || needsAdjust) {
+      return findVisibleTargetHit(world, player, eye, targetPos, effReach) != null ? 2 : 0;
     }
 
     if (expected == null) return 1;
     BlockState existing = world.getBlockState(targetPos);
     if (LayerPlanner.needsWaterBucketAction(existing, expected) || LayerPlanner.needsDryBucketAction(existing, expected)) {
       if (!existing.isAir() && !existing.isReplaceable() && existing.getBlock() == expected.getBlock()) {
-        for (Direction f : new Direction[]{Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
-          Vec3d pt = LegitRotator.facePoint(targetPos, f, 0.5, 0.5);
-          if (eye.squaredDistanceTo(pt) <= effReach * effReach && hitsExactFace(world, player, eye, pt, targetPos, f, effReach)) return 2;
-        }
-        return 0;
+        return findVisibleTargetHit(world, player, eye, targetPos, effReach) != null ? 2 : 0;
       }
       for (Direction nDir : new Direction[]{Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
         BlockPos sup = targetPos.offset(nDir);
@@ -245,6 +292,7 @@ public final class AtbEasyPlace {
       return 0;
     }
 
+    boolean noSpoof = isNoSpoofGate(expected);
     boolean needsDir = AtbSpoofPipeline.needsOrientation(expected);
     Item item = expected.getBlock().asItem();
     ItemStack testStack = (item != Items.AIR) ? new ItemStack(item) : ItemStack.EMPTY;
@@ -268,11 +316,11 @@ public final class AtbEasyPlace {
         if (!testStack.isEmpty()) {
           BlockHitResult fakeHit = new BlockHitResult(pt, face, sup, false);
           float yaw = lookYaw(eye, pt), pitch = lookPitch(eye, pt);
-          if (AtbSpoofPipeline.isAngleRobust(player, Hand.MAIN_HAND, testStack, fakeHit, expected, yaw, pitch, 2.5f)) {
+          if (AtbSpoofPipeline.isAngleRobust(player, Hand.MAIN_HAND, testStack, fakeHit, expected, yaw, pitch, noSpoof ? 4.0f : 2.5f)) {
             return 2;
           }
         }
-        if (Config.get().allowSpoofFacing) bestQuality = 1;
+        if (!noSpoof && Config.get().allowSpoofFacing) bestQuality = 1;
       }
     }
     return bestQuality;
@@ -312,6 +360,7 @@ public final class AtbEasyPlace {
 
     Boolean upper = resolveUpperHalf(expected);
     double[][] uvs = (upper == null) ? UV_FULL : (upper ? UV_TOP : UV_BOT);
+    boolean noSpoof = isNoSpoofGate(expected);
     boolean needsDir = AtbSpoofPipeline.needsOrientation(expected);
     Item item = expected.getBlock().asItem();
     ItemStack testStack = (item != Items.AIR) ? new ItemStack(item) : ItemStack.EMPTY;
@@ -340,9 +389,9 @@ public final class AtbEasyPlace {
         if (needsDir && !testStack.isEmpty()) {
           BlockHitResult testHit = new BlockHitResult(pt, face, sup, false);
           float yaw = lookYaw(eye, pt), pitch = lookPitch(eye, pt);
-          boolean legitOk = AtbSpoofPipeline.isAngleRobust(player, Hand.MAIN_HAND, testStack, testHit, expected, yaw, pitch, 2.5f);
+          boolean legitOk = AtbSpoofPipeline.isAngleRobust(player, Hand.MAIN_HAND, testStack, testHit, expected, yaw, pitch, noSpoof ? 3.5f : 2.5f);
           if (!legitOk) {
-            if (!Config.get().allowSpoofFacing) continue;
+            if (noSpoof || !Config.get().allowSpoofFacing) continue;
             if (AtbSpoofPipeline.solveForPlayer(player, Hand.MAIN_HAND, testStack, testHit, expected) == null) continue;
             planNeedsSpoof = true;
           }
@@ -394,11 +443,9 @@ public final class AtbEasyPlace {
     BlockPos targetPos, BlockState existing, BlockState expected, double maxReach
   ) {
     if (!existing.isAir() && !existing.isReplaceable() && existing.getBlock() == expected.getBlock()) {
-      for (Direction f : new Direction[]{Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.DOWN}) {
-        Vec3d pt = LegitRotator.facePoint(targetPos, f, 0.5, 0.5);
-        if (eye.squaredDistanceTo(pt) <= maxReach * maxReach && hitsExactFace(world, player, eye, pt, targetPos, f, maxReach)) {
-          return Optional.of(new PlacementPlan(targetPos, targetPos, f, pt, Config.get().sneakBeforePlace, true, false));
-        }
+      BlockHitResult hit = findVisibleTargetHit(world, player, eye, targetPos, maxReach);
+      if (hit != null) {
+        return Optional.of(new PlacementPlan(targetPos, targetPos, hit.getSide(), hit.getPos(), Config.get().sneakBeforePlace, true, false));
       }
       return Optional.empty();
     }
@@ -462,7 +509,7 @@ public final class AtbEasyPlace {
     }
 
     BlockHitResult hit = new BlockHitResult(plan.hitPoint(), plan.supportFace(), plan.supportPos(), false);
-    if (Config.get().allowSpoofFacing && !plan.isFluidPlace() && AtbSpoofPipeline.needsOrientation(expected)) {
+    if (!isNoSpoofGate(expected) && Config.get().allowSpoofFacing && !plan.isFluidPlace() && AtbSpoofPipeline.needsOrientation(expected)) {
       AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(
         client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected
       );
@@ -511,12 +558,18 @@ public final class AtbEasyPlace {
 
   private static List<Direction> getAllowedSupportNeighbors(BlockState s) {
     Block b = s.getBlock();
+    if (b instanceof RedstoneWireBlock || b instanceof RepeaterBlock || b instanceof ComparatorBlock
+      || b instanceof AbstractRailBlock || b instanceof CarpetBlock || b instanceof SugarCaneBlock
+      || b instanceof AbstractPressurePlateBlock || b instanceof SnowBlock) {
+      return List.of(Direction.DOWN);
+    }
     if (b instanceof HopperBlock && s.contains(HopperBlock.FACING)) {
       Direction f = s.get(HopperBlock.FACING);
       return (f == Direction.DOWN) ? List.of(Direction.DOWN, Direction.UP) : List.of(f);
     }
     if (b instanceof RodBlock && s.contains(Properties.FACING)) return List.of(s.get(Properties.FACING).getOpposite());
     if (b instanceof WallTorchBlock && s.contains(Properties.HORIZONTAL_FACING)) return List.of(s.get(Properties.HORIZONTAL_FACING).getOpposite());
+    if (b instanceof TorchBlock) return List.of(Direction.DOWN);
     if (b instanceof LadderBlock && s.contains(Properties.HORIZONTAL_FACING)) return List.of(s.get(Properties.HORIZONTAL_FACING).getOpposite());
     if (b instanceof TripwireHookBlock && s.contains(Properties.HORIZONTAL_FACING)) return List.of(s.get(Properties.HORIZONTAL_FACING).getOpposite());
     if (s.contains(Properties.BLOCK_FACE)) {
