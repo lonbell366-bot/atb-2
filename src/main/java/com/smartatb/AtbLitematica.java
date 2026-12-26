@@ -164,12 +164,12 @@ public final class AtbLitematica {
     private int currentY = 0, maxY = 0;
     private String loadedName = "Chua load";
     private BlockPos lastDonePos = null;
-    private Block lastDoneBlock = null;
+    private BlockState lastDoneState = null;
 
     public void load(String name, Map<BlockPos, BlockState> blocks) {
       layers.clear(); map.clear(); failCounts.clear(); deferred.clear();
       layerCoarseOcc.clear(); layerExactXZ.clear(); occBuiltY = Integer.MIN_VALUE;
-      lastDonePos = null; lastDoneBlock = null;
+      lastDonePos = null; lastDoneState = null;
       map.putAll(blocks); loadedName = name;
       for (BlockPos p : blocks.keySet()) {
         layers.computeIfAbsent(p.getY(), k -> new PosList()).add(p);
@@ -188,7 +188,7 @@ public final class AtbLitematica {
       failCounts.remove(pos);
       deferred.remove(pos);
       lastDonePos = pos;
-      lastDoneBlock = (state != null) ? state.getBlock() : null;
+      lastDoneState = state;
     }
 
     private List<BlockPos> currentLayerList() {
@@ -365,15 +365,21 @@ public final class AtbLitematica {
       double dist = Math.sqrt(t.pos.getSquaredDistance(playerPos));
       double score = dist + failCounts.getOrDefault(t.pos, 0) * 10.0;
       if (t.needsBreak && close) score -= 12.0;
-      if (close && AtbMovement.isLegitNoSpoofNow(client, player, t, easyPlace)) score -= 0.75;
+      if (close && AtbMovement.isLegitNoSpoofNow(client, player, t, easyPlace)) score -= 2.0;
 
       BlockPos ref = (lastDonePos != null && lastDonePos.getY() == currentY) ? lastDonePos : playerPos;
       if (lastDonePos != null && lastDonePos.getY() == currentY) {
         int man = Math.abs(t.pos.getX() - lastDonePos.getX()) + Math.abs(t.pos.getZ() - lastDonePos.getZ());
-        if (man <= 1) score -= 2.4;
-        else if (man <= 2) score -= 1.2;
+        if (man <= 1) score -= 3.0;
+        else if (man <= 2) score -= 1.5;
       }
-      if (lastDoneBlock != null && t.expected.getBlock() == lastDoneBlock) score -= 0.8;
+      if (lastDoneState != null) {
+        if (AtbSpoofPipeline.matchesOrientation(t.expected, lastDoneState)) {
+          score -= 3.5;
+        } else if (t.expected.getBlock() == lastDoneState.getBlock()) {
+          score -= 0.8;
+        }
+      }
 
       if (!close) {
         if (localDensity(t.pos) <= 3) score += 18.0;
@@ -435,13 +441,17 @@ public final class AtbLitematica {
 
           Task t = new Task(pos, exp, classify(exp, act), needsBreak);
           boolean isDef = deferred.getOrDefault(pos, 0L) > now;
-          if (!isDef && AtbMovement.canPlaceNow(client, player, t, easyPlace)) closeReady.add(t);
+          boolean readyHere = (!t.needsBreak() && AtbSpoofPipeline.prefersLegitStandSpot(exp))
+            ? AtbMovement.isLegitNoSpoofNow(client, player, t, easyPlace)
+            : AtbMovement.canPlaceNow(client, player, t, easyPlace);
+
+          if (!isDef && readyHere) closeReady.add(t);
           else if (!isDef) walkReady.add(t);
           else walkDelayed.add(t);
         }
         if (!unfinished) {
           failCounts.clear(); deferred.clear();
-          lastDonePos = null; lastDoneBlock = null;
+          lastDonePos = null; lastDoneState = null;
           Integer nextKey = layers.higherKey(currentY);
           if (nextKey == null) { currentY = maxY + 1; break; }
           currentY = nextKey;
