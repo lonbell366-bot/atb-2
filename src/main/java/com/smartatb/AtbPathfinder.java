@@ -28,11 +28,12 @@ public final class AtbPathfinder {
       && !world.getBlockState(target).getFluidState().isEmpty();
     double reach = targetHasWater
       ? Math.min(3.35, Math.max(3.00, Config.get().closePlaceReach))
-      : Math.min(3.65, Math.max(3.25, Config.get().closePlaceReach));
+      : Math.min(3.90, Math.max(3.65, Config.get().closePlaceReach));
 
     boolean startOnTop = start.getY() >= buildLayerY + 1;
-    if (startOnTop && !requireLegitSpot) {
-      List<BlockPos> onTop = search(world, player, start, target, expected, needsBreak, reach, buildLayerY + 1, buildLayerY, false, false, 2400);
+    if (startOnTop) {
+      int topSteps = requireLegitSpot ? 3600 : 2400;
+      List<BlockPos> onTop = search(world, player, start, target, expected, needsBreak, reach, buildLayerY + 1, buildLayerY, false, requireLegitSpot, topSteps);
       if (!onTop.isEmpty()) return onTop;
     }
 
@@ -41,6 +42,10 @@ public final class AtbPathfinder {
     if (!full.isEmpty()) return full;
 
     if (requireLegitSpot) {
+      if (startOnTop) {
+        List<BlockPos> topFallback = search(world, player, start, target, expected, needsBreak, reach, buildLayerY + 1, buildLayerY, false, false, 2400);
+        if (!topFallback.isEmpty()) return topFallback;
+      }
       List<BlockPos> relaxed = search(world, player, start, target, expected, needsBreak, reach, flexMinY, buildLayerY, false, false, 4500);
       if (!relaxed.isEmpty()) return relaxed;
     }
@@ -65,7 +70,7 @@ public final class AtbPathfinder {
     Node bestSpoofFallback = null;
     int extraStepsAfterFallback = 0;
     boolean targetLoaded = world.isChunkLoaded(target.getX() >> 4, target.getZ() >> 4);
-    double maxCheckD2 = (reach + 0.45) * (reach + 0.45);
+    double maxCheckD2 = (reach + 0.55) * (reach + 0.55);
 
     int steps = 0;
     while (!open.isEmpty() && steps++ < maxSteps) {
@@ -89,7 +94,7 @@ public final class AtbPathfinder {
         }
       }
 
-      if (bestSpoofFallback != null && ++extraStepsAfterFallback >= 45) {
+      if (bestSpoofFallback != null && ++extraStepsAfterFallback >= 55) {
         return smoothPath(world, rebuild(bestSpoofFallback));
       }
 
@@ -98,7 +103,7 @@ public final class AtbPathfinder {
         double stepDist = Math.sqrt(cur.pos.getSquaredDistance(nxt));
         double stepCost = stepDist;
         if (stepDist > 1.6) stepCost += 0.35;
-        if (!requireLegitSpot && nxt.getY() < buildLayerY + 1) stepCost += 0.9;
+        if (nxt.getY() < buildLayerY + 1) stepCost += 0.9;
         if (nxt.getY() > cur.pos.getY()) stepCost += 0.45;
         if (isWater(world, nxt)) stepCost += 2.2;
         if (isSlipperyIce(world, nxt.down())) stepCost += 0.8;
