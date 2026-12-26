@@ -4,7 +4,13 @@ import com.smartatb.AtbCore.HumanDelay;
 import com.smartatb.AtbLitematica.LayerPlanner;
 import com.smartatb.mixin.BlockItemInvoker;
 import net.minecraft.block.AbstractRailBlock;
+import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.HopperBlock;
+import net.minecraft.block.LadderBlock;
+import net.minecraft.block.RodBlock;
+import net.minecraft.block.TripwireHookBlock;
+import net.minecraft.block.WallTorchBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.network.PlayerListEntry;
@@ -72,7 +78,7 @@ public final class AtbSpoofPipeline {
     "facing", "axis", "rotation", "half", "type", "face", "hinge", "orientation", "attachment", "vertical_direction", "shape"
   );
   private static final float[] CARDINAL_YAWS = {0f, 90f, 180f, -90f};
-  private static final float[] FALLBACK_PITCHES = {0f, -89f, 89f, -65f, 65f, -35f, 35f};
+  private static final float[] FALLBACK_PITCHES = {0f, 25f, -25f, -89f, 89f, -65f, 65f};
 
   private static PendingPlace pending = null;
   private static volatile boolean replaying = false;
@@ -220,6 +226,22 @@ public final class AtbSpoofPipeline {
 
   public static boolean needsOrientation(BlockState state) {
     return classify(state) != OrientationProfile.NONE;
+  }
+
+  public static boolean prefersLegitStandSpot(BlockState state) {
+    if (state == null) return false;
+    Block b = state.getBlock();
+    if (b instanceof HopperBlock || b instanceof WallTorchBlock || b instanceof LadderBlock
+      || b instanceof TripwireHookBlock || b instanceof RodBlock) {
+      return false;
+    }
+    if (state.contains(Properties.ORIENTATION)) {
+      return state.get(Properties.ORIENTATION).getFacing().getAxis().isHorizontal();
+    }
+    if (state.contains(Properties.FACING)) {
+      return state.get(Properties.FACING).getAxis().isHorizontal();
+    }
+    return state.contains(Properties.HORIZONTAL_FACING) || state.contains(Properties.ROTATION);
   }
 
   public static void syncSlot(MinecraftClient client) {
@@ -442,18 +464,18 @@ public final class AtbSpoofPipeline {
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit,
     BlockState expected, float yaw, float pitch, float margin
   ) {
-    if (expectsHorizontalIn6Way(expected) && Math.abs(pitch) > 36.0f) return false;
-    return isRobustMatch(player, hand, stack, hit, expected, yaw, pitch, Math.max(margin, 4.5f));
+    if (expectsHorizontalIn6Way(expected) && Math.abs(pitch) > 41.5f) return false;
+    return isRobustMatch(player, hand, stack, hit, expected, yaw, pitch, Math.max(margin, 2.5f));
   }
 
   public static boolean isCurrentViewRobust(
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, BlockState expected, float margin
   ) {
     if (Float.isNaN(wireYaw) || Float.isNaN(wirePitch)) return false;
-    if (expectsHorizontalIn6Way(expected) && (Math.abs(player.getPitch()) > 36.0f || Math.abs(wirePitch) > 36.0f)) {
+    if (expectsHorizontalIn6Way(expected) && (Math.abs(player.getPitch()) > 41.5f || Math.abs(wirePitch) > 41.5f)) {
       return false;
     }
-    float safeMargin = Math.max(margin, 4.5f);
+    float safeMargin = Math.max(margin, 2.5f);
     return isRobustMatch(player, hand, stack, hit, expected, player.getYaw(), player.getPitch(), safeMargin)
       && isRobustMatch(player, hand, stack, hit, expected, wireYaw, wirePitch, safeMargin);
   }
@@ -462,11 +484,11 @@ public final class AtbSpoofPipeline {
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, BlockState expected, float margin
   ) {
     if (Float.isNaN(wireYaw) || Float.isNaN(wirePitch)) return false;
-    if (expectsHorizontalIn6Way(expected) && (Math.abs(player.getPitch()) > 36.0f || Math.abs(wirePitch) > 36.0f)) {
+    if (expectsHorizontalIn6Way(expected) && (Math.abs(player.getPitch()) > 41.5f || Math.abs(wirePitch) > 41.5f)) {
       return false;
     }
     if (!isWireAimedAtFace(player, hit)) return false;
-    float safeMargin = Math.max(margin, 5.0f);
+    float safeMargin = Math.max(margin, 2.5f);
     return isRobustMatch(player, hand, stack, hit, expected, player.getYaw(), player.getPitch(), safeMargin)
       && isRobustMatch(player, hand, stack, hit, expected, wireYaw, wirePitch, safeMargin);
   }
@@ -477,12 +499,12 @@ public final class AtbSpoofPipeline {
     float curYaw = player.getYaw(), curPitch = player.getPitch();
     OrientationProfile prof = classify(expected);
 
-    if (isAngleRobust(player, hand, stack, hit, expected, curYaw, curPitch, 4.5f)) {
+    if (isAngleRobust(player, hand, stack, hit, expected, curYaw, curPitch, 2.5f)) {
       return new RotTarget(curYaw, curPitch);
     }
 
     if (prof == OrientationProfile.ORIENTATION_12 && expected.contains(Properties.ORIENTATION)) {
-      RotTarget direct = solveOrientation12Direct(curYaw, expected);
+      RotTarget direct = solveOrientation12Direct(curYaw, curPitch, expected);
       if (direct != null && isRobustMatch(player, hand, stack, hit, expected, direct.yaw(), direct.pitch(), 3.0f)) {
         return direct;
       }
@@ -504,15 +526,16 @@ public final class AtbSpoofPipeline {
     return null;
   }
 
-  private static RotTarget solveOrientation12Direct(float curYaw, BlockState expected) {
+  private static RotTarget solveOrientation12Direct(float curYaw, float curPitch, BlockState expected) {
     String[] parts = expected.get(Properties.ORIENTATION).asString().split("_");
     if (parts.length != 2) return null;
     String front = parts[0], top = parts[1];
+    float nearHorizPitch = MathHelper.clamp(curPitch, -28f, 28f);
     return switch (front) {
-      case "north" -> new RotTarget(alignYawNear(curYaw, 0f), 0f);
-      case "south" -> new RotTarget(alignYawNear(curYaw, 180f), 0f);
-      case "west" -> new RotTarget(alignYawNear(curYaw, -90f), 0f);
-      case "east" -> new RotTarget(alignYawNear(curYaw, 90f), 0f);
+      case "north" -> new RotTarget(alignYawNear(curYaw, 0f), nearHorizPitch);
+      case "south" -> new RotTarget(alignYawNear(curYaw, 180f), nearHorizPitch);
+      case "west" -> new RotTarget(alignYawNear(curYaw, -90f), nearHorizPitch);
+      case "east" -> new RotTarget(alignYawNear(curYaw, 90f), nearHorizPitch);
       case "up" -> new RotTarget(alignYawNear(curYaw, yawForDirName(top)), 89f);
       case "down" -> new RotTarget(alignYawNear(curYaw, yawForOppositeDirName(top)), -89f);
       default -> null;
@@ -555,20 +578,30 @@ public final class AtbSpoofPipeline {
   }
 
   private static List<RotTarget> generateCandidates(OrientationProfile prof, float curYaw, float curPitch) {
-    List<RotTarget> list = new ArrayList<>(36);
+    List<RotTarget> list = new ArrayList<>(40);
+    float nearP = MathHelper.clamp(curPitch, -28f, 28f);
     switch (prof) {
       case NONE -> list.add(new RotTarget(curYaw, curPitch));
       case HORIZONTAL_4 -> {
-        for (float y : CARDINAL_YAWS) list.add(new RotTarget(alignYawNear(curYaw, y), 0f));
+        for (float y : CARDINAL_YAWS) {
+          float ay = alignYawNear(curYaw, y);
+          list.add(new RotTarget(ay, nearP));
+          list.add(new RotTarget(ay, 0f));
+        }
       }
       case FULL_6 -> {
-        for (float y : CARDINAL_YAWS) list.add(new RotTarget(alignYawNear(curYaw, y), 0f));
+        for (float y : CARDINAL_YAWS) {
+          float ay = alignYawNear(curYaw, y);
+          list.add(new RotTarget(ay, nearP));
+          list.add(new RotTarget(ay, 0f));
+        }
         list.add(new RotTarget(curYaw, -89f));
         list.add(new RotTarget(curYaw, 89f));
       }
       case ORIENTATION_12 -> {
         for (float y : CARDINAL_YAWS) {
           float ay = alignYawNear(curYaw, y);
+          list.add(new RotTarget(ay, nearP));
           list.add(new RotTarget(ay, 0f));
           list.add(new RotTarget(ay, -89f));
           list.add(new RotTarget(ay, 89f));
@@ -576,7 +609,7 @@ public final class AtbSpoofPipeline {
       }
       case ROTATION_16 -> {
         for (int i = 0; i < 16; i++) {
-          list.add(new RotTarget(alignYawNear(curYaw, MathHelper.wrapDegrees(i * 22.5f)), 0f));
+          list.add(new RotTarget(alignYawNear(curYaw, MathHelper.wrapDegrees(i * 22.5f)), nearP));
         }
       }
       case GENERIC_FALLBACK -> {
