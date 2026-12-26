@@ -339,7 +339,7 @@ public final class AtbWorld {
         failTask(task.pos()); return;
       }
       if (Config.get().verifyServerBlockState) {
-        verifyMs = now + (AtbSpoofPipeline.isBusy() ? 160L : 0L);
+        verifyMs = now + (AtbSpoofPipeline.isBusy() ? 220L : 0L);
         state = State.VERIFYING;
       } else {
         doneTask();
@@ -369,9 +369,10 @@ public final class AtbWorld {
       }
       if (outcome == AtbSpoofPipeline.ConfirmOutcome.MISMATCH) {
         BlockState srv = AtbSpoofPipeline.getLastServerState();
+        String wDbg = AtbSpoofPipeline.getWireDebug();
         AtbSpoofPipeline.clearTracking();
         AtbDiagnostics.warn("SAI_HUONG", bName(task) + " -> " + (srv != null ? AtbMovement.describeState(srv) : "?")
-          + " != " + AtbMovement.describeState(task.expected()), task.pos());
+          + " != " + AtbMovement.describeState(task.expected()) + wDbg, task.pos());
         forceLegitPositions.add(task.pos().toImmutable());
         if (inPlaceRetry < 2) {
           inPlaceRetry++;
