@@ -150,6 +150,230 @@ public final class AtbLitematica {
     }
     return Optional.empty();
   }
+
+  public static final class LayerPlanner {
+    public enum Phase { MAIN(0), FRAGILE(1), FLUID(2); final int prio; Phase(int p) { prio = p; } }
+    public record Task(BlockPos pos, BlockState expected, Phase phase, boolean needsBreak, boolean needsAdjust) {}
+
+    private final TreeMap<Integer, PosList> layers = new TreeMap<>();
+    private final Map<BlockPos, BlockState> map = new HashMap<>();
+    private final Map<BlockPos, Integer> failCounts = new HashMap<>();
+    private final Map<BlockPos, Long> deferred = new HashMap<>();
+    private final Set<Long> layerCoarseOcc = new HashSet<>();
+    private final Set<Long> layerExactXZ = new HashSet<>();
+    private int occBuiltY = Integer.MIN_VALUE;
+    private int currentY = 0, maxY = 0;
+    private String loadedName = "Chua load";
+    private BlockPos lastDonePos = null;
+    private BlockState lastDoneState = null;
+
+    public void load(String name, Map<BlockPos, BlockState> blocks) {
+      layers.clear(); map.clear(); failCounts.clear(); deferred.clear();
+      layerCoarseOcc.clear(); layerExactXZ.clear(); occBuiltY = Integer.MIN_VALUE;
+      lastDonePos = null; lastDoneState = null;
+      map.putAll(blocks); loadedName = name;
+      for (BlockPos p : blocks.keySet()) {
+        layers.computeIfAbsent(p.getY(), k -> new PosList()).add(p);
+      }
+      if (!layers.isEmpty()) {
+        currentY = layers.firstKey();
+        maxY = layers.lastKey();
+      }
+    }
+
+    public boolean isLoaded() { return !map.isEmpty(); }
+    public String getLoadedName() { return loadedName; }
+    public BlockState getExpected(BlockPos pos) { return map.get(pos); }
+
+    public void recordSuccess(BlockPos pos, BlockState state) {
+      failCounts.remove(pos);
+      deferred.remove(pos);
+      lastDonePos = pos;
+      lastDoneState = state;
+    }
+
+    private List<BlockPos> layerList(int y) {
+      PosList l = layers.get(y);
+      return l != null ? l : List.of();
+    }
+
+    private List<BlockPos> currentLayerList() {
+      return layerList(currentY);
+    }
+
+    private static long packXZ(int x, int z) {
+      return (((long) x) << 32) | (z & 0xffffffffL);
+    }
+
+    public static boolean isBucketItem(Item item) {
+      return item == Items.WATER_BUCKET || item == Items.LAVA_BUCKET || item == Items.BUCKET;
+    }
+
+    private void ensureLayerOccupancy(int y) {
+      if (occBuiltY == y) return;
+      occBuiltY = y;
+      layerCoarseOcc.clear();
+      layerExactXZ.clear();
+      for (BlockPos p : layerList(y)) {
+        layerExactXZ.add(packXZ(p.getX(), p.getZ()));
+        layerCoarseOcc.add(packXZ(Math.floorDiv(p.getX(), 2), Math.floorDiv(p.getZ(), 2)));
+      }
+    }
+
+    private boolean isSameWing(BlockPos a, BlockPos b, int layerY) {
+      if (a == null || b == null) return true;
+      double dist = Math.hypot(a.getX() - b.getX(), a.getZ() - b.getZ());
+      if (dist <= 4.5) return true;
+      ensureLayerOccupancy(layerY);
+      int steps = Math.max(3, Math.min(12, (int) Math.ceil(dist / 3.0)));
+      for (int i = 1; i < steps; i++) {
+        double t = (double) i / steps;
+        int mx = Math.floorDiv((int) Math.round(a.getX() + (b.getX() - a.getX()) * t), 2);
+        int mz = Math.floorDiv((int) Math.round(a.getZ() + (b.getZ() - a.getZ()) * t), 2);
+        boolean found = false;
+        for (int dx = -1; dx <= 1 && !found; dx++) {
+          for (int dz = -1; dz <= 1; dz++) {
+            if (layerCoarseOcc.contains(packXZ(mx + dx, mz + dz))) { found = true; break; }
+          }
+        }
+        if (!found) return false;
+      }
+      return true;
+    }
+
+    private int localDensity(BlockPos p, int layerY) {
+      ensureLayerOccupancy(layerY);
+      int c = 0;
+      for (int dx = -1; dx <= 1; dx++) {
+        for (int dz = -1; dz <= 1; dz++) {
+          if (layerExactXZ.contains(packXZ(p.getX() + dx, p.getZ() + dz))) c++;
+        }
+      }
+      return c;
+    }
+
+    public static Item getRequiredItem(BlockState expected, BlockState actual) {
+      if (expected.isOf(Blocks.WATER)) return isStillFluid(expected) ? Items.WATER_BUCKET : Items.AIR;
+      if (expected.isOf(Blocks.LAVA)) return isStillFluid(expected) ? Items.LAVA_BUCKET : Items.AIR;
+      if (needsWaterBucketAction(actual, expected)) return Items.WATER_BUCKET;
+      if (needsDryBucketAction(actual, expected)) return Items.BUCKET;
+      if (needsAdjustAction(actual, expected)) return Items.AIR;
+      return expected.getBlock().asItem();
+    }
+
+    public static boolean isStillFluid(BlockState s) {
+      return s.contains(Properties.LEVEL_15) ? (s.get(Properties.LEVEL_15) == 0) : s.getFluidState().isStill();
+    }
+
+    public static boolean needsWaterBucketAction(BlockState actual, BlockState expected) {
+      if (expected.isOf(Blocks.WATER) && isStillFluid(expected)) return true;
+      return expected.contains(Properties.WATERLOGGED) && expected.get(Properties.WATERLOGGED)
+        && actual != null && actual.getBlock() == expected.getBlock()
+        && actual.contains(Properties.WATERLOGGED) && !actual.get(Properties.WATERLOGGED);
+    }
+
+    public static boolean needsDryBucketAction(BlockState actual, BlockState expected) {
+      return expected.contains(Properties.WATERLOGGED) && !expected.get(Properties.WATERLOGGED)
+        && actual != null && actual.getBlock() == expected.getBlock()
+        && actual.contains(Properties.WATERLOGGED) && actual.get(Properties.WATERLOGGED);
+    }
+
+    public static boolean needsAdjustAction(BlockState actual, BlockState expected) {
+      if (actual == null || expected == null || actual.getBlock() != expected.getBlock()) return false;
+      if (!AtbSpoofPipeline.matchesOrientation(actual, expected)) return false;
+      if (expected.contains(Properties.DELAY) && actual.contains(Properties.DELAY)
+        && !actual.get(Properties.DELAY).equals(expected.get(Properties.DELAY))) {
+        return true;
+      }
+      return expected.contains(Properties.COMPARATOR_MODE) && actual.contains(Properties.COMPARATOR_MODE)
+        && actual.get(Properties.COMPARATOR_MODE) != expected.get(Properties.COMPARATOR_MODE);
+    }
+    public Item findPriorityMissingItem(
+      ClientWorld world, BlockPos playerPos, PlayerInventory inv, Predicate<Item> onCooldown
+    ) {
+      int activePrio = 99;
+      for (BlockPos pos : currentLayerList()) {
+        if (!world.isChunkLoaded(pos.getX() >> 4, pos.getZ() >> 4)) continue;
+        BlockState exp = map.get(pos), act = world.getBlockState(pos);
+        if (isMatch(act, exp)) continue;
+        Item item = getRequiredItem(exp, act);
+        if (item == Items.AIR || isBucketItem(item)) continue;
+        int pr = classify(exp, act).prio;
+        if (pr < activePrio) activePrio = pr;
+      }
+      if (activePrio == 99) return null;
+
+      Item nearestMissing = null;
+      double nearestMissingD2 = Double.MAX_VALUE;
+      double nearestHaveD2 = Double.MAX_VALUE;
+
+      for (BlockPos pos : currentLayerList()) {
+        if (!world.isChunkLoaded(pos.getX() >> 4, pos.getZ() >> 4)) continue;
+        BlockState exp = map.get(pos), act = world.getBlockState(pos);
+        if (isMatch(act, exp)) continue;
+        if (classify(exp, act).prio != activePrio) continue;
+        Item item = getRequiredItem(exp, act);
+        if (item == Items.AIR || isBucketItem(item)) continue;
+
+        double d2 = pos.getSquaredDistance(playerPos);
+        if (!InvHelper.hasItemAnywhere(inv, item)) {
+          if (onCooldown != null && onCooldown.test(item)) continue;
+          if (d2 < nearestMissingD2) { nearestMissingD2 = d2; nearestMissing = item; }
+        } else if (d2 < nearestHaveD2) {
+          nearestHaveD2 = d2;
+        }
+      }
+
+      if (nearestMissing == null) return null;
+      if (nearestMissingD2 <= 100.0 || nearestMissingD2 < nearestHaveD2) return nearestMissing;
+      return null;
+    }
+
+    public Map<Item, Integer> computeMissingForCurrentLayer(
+      ClientWorld world, BlockPos playerPos, PlayerInventory inv, Predicate<Item> onCooldown
+    ) {
+      Map<Item, Integer> req = new LinkedHashMap<>();
+      Map<Item, Double> minDist = new HashMap<>();
+
+      for (BlockPos pos : currentLayerList()) {
+        if (!world.isChunkLoaded(pos.getX() >> 4, pos.getZ() >> 4)) continue;
+        BlockState exp = map.get(pos), act = world.getBlockState(pos);
+        if (isMatch(act, exp)) continue;
+        Item item = getRequiredItem(exp, act);
+        if (item == Items.AIR || isBucketItem(item)) continue;
+        req.merge(item, 1, Integer::sum);
+        double d2 = pos.getSquaredDistance(playerPos);
+        if (d2 < minDist.getOrDefault(item, Double.MAX_VALUE)) minDist.put(item, d2);
+      }
+
+      List<Item> sorted = new ArrayList<>(req.keySet());
+      sorted.sort((a, b) -> {
+        boolean aZero = !InvHelper.hasItemAnywhere(inv, a);
+        boolean bZero = !InvHelper.hasItemAnywhere(inv, b);
+        if (aZero != bZero) return aZero ? -1 : 1;
+        return Double.compare(minDist.getOrDefault(a, Double.MAX_VALUE), minDist.getOrDefault(b, Double.MAX_VALUE));
+      });
+
+      Map<Item, Integer> missing = new LinkedHashMap<>();
+      for (Item item : sorted) {
+        if (onCooldown != null && onCooldown.test(item)) continue;
+        int have = InvHelper.countItem(inv, item);
+        int need = req.get(item) - have;
+        if (need > 0) missing.put(item, need);
+      }
+      return missing;
+    }
+
+    public int countRemainingInCurrentLayer(ClientWorld world) {
+      if (world == null) return 0;
+      int rem = 0;
+      for (BlockPos pos : currentLayerList()) {
+        if (!world.isChunkLoaded(pos.getX() >> 4, pos.getZ() >> 4)) continue;
+        if (!isMatch(world.getBlockState(pos), map.get(pos))) rem++;
+      }
+      return rem;
+    }
+
     private double scoreTask(
       MinecraftClient client, ClientPlayerEntity player, AtbEasyPlace easyPlace,
       Task t, BlockPos playerPos, boolean close, int layerY
