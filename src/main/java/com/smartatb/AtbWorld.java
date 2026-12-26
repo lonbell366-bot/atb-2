@@ -123,6 +123,11 @@ public final class AtbWorld {
       }
     }
 
+    private boolean wantsLegitStand(LayerPlanner.Task t) {
+      if (t == null || t.needsBreak()) return false;
+      return forceLegitPositions.contains(t.pos()) || AtbSpoofPipeline.prefersLegitStandSpot(t.expected());
+    }
+
     private void handleSelect(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (AtbSpoofPipeline.isCoolingDown() || now < selectHoldUntilMs) return;
       int y = planner.getCurrentY();
@@ -179,7 +184,7 @@ public final class AtbWorld {
 
     private void handleWalking(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (task == null) { state = State.SELECT; return; }
-      boolean forceLegit = !task.needsBreak() && forceLegitPositions.contains(task.pos());
+      boolean wantLegit = wantsLegitStand(task);
       boolean loaded = c.world.isChunkLoaded(task.pos().getX() >> 4, task.pos().getZ() >> 4);
       if (loaded) {
         BlockState act = c.world.getBlockState(task.pos());
@@ -188,7 +193,7 @@ public final class AtbWorld {
         if (!task.needsBreak() && (need == Items.AIR || !InvHelper.hasItemAnywhere(p.getInventory(), need))) {
           AtbMovement.stopMove(c, true); task = null; state = State.SELECT; return;
         }
-        boolean canStopEarly = forceLegit
+        boolean canStopEarly = wantLegit
           ? AtbMovement.isLegitNoSpoofNow(c, p, task, easyPlace)
           : AtbMovement.canPlaceNow(c, p, task, easyPlace);
         if (!p.isTouchingWater() && canStopEarly) {
@@ -205,7 +210,7 @@ public final class AtbWorld {
           peekMs = now; state = State.EDGE_PEEK;
         } else if (repath < 2) {
           repath++;
-          path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), task.pos(), task.expected(), task.needsBreak(), planner.getCurrentY(), forceLegit);
+          path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), task.pos(), task.expected(), task.needsBreak(), planner.getCurrentY(), wantLegit);
           pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
           if (path.isEmpty() || pathIdx >= path.size()) failTask(task.pos());
         } else {
@@ -221,7 +226,7 @@ public final class AtbWorld {
         if (moved < 0.25) {
           if (repath < 2) {
             repath++;
-            path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), task.pos(), task.expected(), task.needsBreak(), planner.getCurrentY(), forceLegit);
+            path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), task.pos(), task.expected(), task.needsBreak(), planner.getCurrentY(), wantLegit);
             pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
             if (!path.isEmpty() && pathIdx < path.size()) return;
           }
@@ -246,7 +251,7 @@ public final class AtbWorld {
       BlockState act = c.world.getBlockState(task.pos());
       if (LayerPlanner.isMatch(act, task.expected())) { doneTask(); return; }
 
-      double reach = Math.min(3.95, Math.max(3.55, Config.get().maxPlaceReach));
+      double reach = Math.min(4.00, Math.max(3.75, Config.get().maxPlaceReach));
       if (task.needsBreak()) {
         if (act.isAir() || act.isReplaceable()) {
           LayerPlanner.Task replaceTask = new LayerPlanner.Task(task.pos(), task.expected(), task.phase(), false);
@@ -289,7 +294,7 @@ public final class AtbWorld {
       }
 
       plan = solved.get(); postRotTicks = 0;
-      if (rotator.verifyLegitRaycast(c, plan.supportPos(), plan.supportFace(), Math.min(4.0, reach + 0.1)) != null) {
+      if (rotator.verifyLegitRaycast(c, plan.supportPos(), plan.supportFace(), Math.min(4.10, reach + 0.1)) != null) {
         postRotTicks = 1; state = State.ACTING; return;
       }
       if (!delay.canAct(HumanDelay.ActionType.ROTATE_RETARGET)) return;
@@ -420,9 +425,9 @@ public final class AtbWorld {
         : (LayerPlanner.needsDryBucketAction(cur, t.expected()) ? "Muc nuoc -> " : ""));
       status = "Y=" + planner.getCurrentY() + " (" + rem + ") | " + tag + bName(t);
 
-      boolean forceLegit = !t.needsBreak() && forceLegitPositions.contains(t.pos());
+      boolean wantLegit = wantsLegitStand(t);
       boolean loaded = c.world.isChunkLoaded(t.pos().getX() >> 4, t.pos().getZ() >> 4);
-      boolean canActHere = loaded && (forceLegit
+      boolean canActHere = loaded && (wantLegit
         ? AtbMovement.isLegitNoSpoofNow(c, p, t, easyPlace)
         : AtbMovement.canPlaceNow(c, p, t, easyPlace));
 
@@ -431,7 +436,7 @@ public final class AtbWorld {
       }
       rotator.cancel();
       if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
-      path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), t.pos(), t.expected(), t.needsBreak(), planner.getCurrentY(), forceLegit);
+      path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), t.pos(), t.expected(), t.needsBreak(), planner.getCurrentY(), wantLegit);
       pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
       moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
       if (path.isEmpty() || pathIdx >= path.size()) {
