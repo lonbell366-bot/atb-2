@@ -131,7 +131,7 @@ public final class AtbWorld {
     private boolean wantsLegitStand(LayerPlanner.Task t) {
       if (t == null || t.needsBreak() || t.needsAdjust()) return false;
       return forceLegitPositions.contains(t.pos())
-        || AtbEasyPlace.isNoSpoofGate(t.expected())
+        || AtbEasyPlace.isStrictNoSpoof(t.expected())
         || AtbSpoofPipeline.prefersLegitStandSpot(t.expected());
     }
 
@@ -211,7 +211,7 @@ public final class AtbWorld {
       pathIdx = AtbMovement.advancePathIndex(p, path, pathIdx);
       if (pathIdx >= path.size()) {
         AtbMovement.releaseMoveKeys(c);
-        boolean readyEnd = loaded && (AtbEasyPlace.isNoSpoofGate(task.expected()) && !task.needsBreak() && !task.needsAdjust()
+        boolean readyEnd = loaded && (AtbEasyPlace.isStrictNoSpoof(task.expected()) && !task.needsBreak() && !task.needsAdjust()
           ? AtbMovement.isLegitNoSpoofNow(c, p, task, easyPlace)
           : AtbMovement.canPlaceNow(c, p, task, easyPlace));
         if (readyEnd) {
@@ -249,7 +249,7 @@ public final class AtbWorld {
 
     private void handleEdgePeek(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (task == null) { state = State.SELECT; return; }
-      boolean ok = (AtbEasyPlace.isNoSpoofGate(task.expected()) && !task.needsBreak() && !task.needsAdjust())
+      boolean ok = (AtbEasyPlace.isStrictNoSpoof(task.expected()) && !task.needsBreak() && !task.needsAdjust())
         ? AtbMovement.isLegitNoSpoofNow(c, p, task, easyPlace)
         : AtbMovement.canPlaceNow(c, p, task, easyPlace);
       if (ok) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
@@ -376,7 +376,9 @@ public final class AtbWorld {
 
       BlockState act = c.world.getBlockState(task.pos());
       int needSettleTicks = !act.getFluidState().isEmpty() ? 3 : 2;
-      if (++postRotTicks < needSettleTicks || !delay.canAct(HumanDelay.ActionType.PLACE_BLOCK)) return;
+      if (++postRotTicks < needSettleTicks) return;
+      if (!AtbSpoofPipeline.isWireSyncedWithPlayer(p) && postRotTicks < needSettleTicks + 4) return;
+      if (!delay.canAct(HumanDelay.ActionType.PLACE_BLOCK)) return;
 
       if (LayerPlanner.isMatch(act, task.expected())) { doneTask(); return; }
       Item need = LayerPlanner.getRequiredItem(task.expected(), act);
@@ -518,7 +520,7 @@ public final class AtbWorld {
       pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
       moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
       if (path.isEmpty() || pathIdx >= path.size()) {
-        boolean fallbackOk = loaded && !AtbEasyPlace.isNoSpoofGate(t.expected()) && AtbMovement.canPlaceNow(c, p, t, easyPlace);
+        boolean fallbackOk = loaded && !AtbEasyPlace.isStrictNoSpoof(t.expected()) && AtbMovement.canPlaceNow(c, p, t, easyPlace);
         if (fallbackOk) {
           AtbMovement.releaseMoveKeys(c); enterAim(); return;
         }
