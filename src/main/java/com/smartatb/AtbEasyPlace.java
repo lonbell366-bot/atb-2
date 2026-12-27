@@ -19,7 +19,6 @@ import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.state.property.Properties;
-import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
@@ -39,7 +38,6 @@ public final class AtbEasyPlace {
 
   public static volatile boolean internalPlacing = false;
   private static BuildEngine activeEngine = null;
-  private static long lastHintMs = 0L;
 
   private static final double[][] UV_FULL = {
     {0.50, 0.88}, {0.50, 0.78}, {0.50, 0.70}, {0.50, 0.50},
@@ -91,20 +89,7 @@ public final class AtbEasyPlace {
   }
 
   public static boolean isStrictNoSpoof(BlockState s) {
-    if (s == null || needsLookUp(s)) return false;
-    Block b = s.getBlock();
-    if (b instanceof HopperBlock || b instanceof WallTorchBlock || b instanceof LadderBlock
-      || b instanceof TripwireHookBlock || b instanceof RodBlock) {
-      return false;
-    }
-    if (b instanceof RepeaterBlock || b instanceof ComparatorBlock) return true;
-    if (s.contains(Properties.ORIENTATION)) {
-      return s.get(Properties.ORIENTATION).getFacing().getAxis().isHorizontal();
-    }
-    if (s.contains(Properties.FACING)) {
-      return s.get(Properties.FACING).getAxis().isHorizontal();
-    }
-    return s.contains(Properties.HORIZONTAL_FACING) || s.contains(Properties.ROTATION);
+    return false;
   }
 
   public static boolean shouldFakeSneakForHit(ClientPlayerEntity player, BlockHitResult hit) {
@@ -188,7 +173,7 @@ public final class AtbEasyPlace {
       ? () -> activeEngine.getEasyPlace().scheduleSwapBack(client, oldSlot)
       : null;
 
-    if (AtbSpoofPipeline.isAngleRobust(player, hand, held, fixedHit, expected, player.getYaw(), player.getPitch(), 3.0f)) {
+    if (AtbSpoofPipeline.isAngleRobust(player, hand, held, fixedHit, expected, player.getYaw(), player.getPitch(), 2.5f)) {
       if (!hitModified) {
         if (doneCb != null) doneCb.run();
         return false;
@@ -196,11 +181,6 @@ public final class AtbEasyPlace {
       boolean ok = AtbMovement.placeHit(client, player, fixedHit, placePos, expected, false,
         activeEngine != null ? activeEngine.getDelay() : null);
       if (ok && doneCb != null) doneCb.run();
-      return true;
-    }
-
-    if (isStrictNoSpoof(expected)) {
-      showTurnHint(player, hand, held, fixedHit, expected);
       return true;
     }
 
@@ -219,35 +199,8 @@ public final class AtbEasyPlace {
     }
 
     AtbSpoofPipeline.enqueue(player, hand, fixedHit, rot, placePos, expected, false,
-      activeEngine != null ? activeEngine.getDelay() : null, doneCb);
+      activeEngine != null ? activeEngine.getDelay() : null, doneCb, true);
     return true;
-  }
-
-  private static void showTurnHint(
-    ClientPlayerEntity player, Hand hand, ItemStack held, BlockHitResult hit, BlockState expected
-  ) {
-    long now = System.currentTimeMillis();
-    if (now - lastHintMs < 450L) return;
-    lastHintMs = now;
-    AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(player, hand, held, hit, expected);
-    String dirTxt;
-    if (rot == null) {
-      dirTxt = "dung vi tri";
-    } else if (rot.pitch() > 45f) {
-      dirTxt = "NHIN XUONG";
-    } else if (rot.pitch() < -45f) {
-      dirTxt = "NHIN LEN";
-    } else {
-      float y = MathHelper.wrapDegrees(rot.yaw());
-      if (y >= -45f && y < 45f) dirTxt = "NAM (South)";
-      else if (y >= 45f && y < 135f) dirTxt = "TAY (West)";
-      else if (y >= -135f && y < -45f) dirTxt = "DONG (East)";
-      else dirTxt = "BAC (North)";
-    }
-    player.sendMessage(
-      Text.literal("§e[EasyPlace] Quay mat nhin " + dirTxt + " (khong cui qua sau) de dat " + expected.getBlock().getName().getString()),
-      true
-    );
   }
 
   private static BlockHitResult adjustHitForSchematicHalf(BlockHitResult hit, BlockState expected) {
@@ -353,7 +306,6 @@ public final class AtbEasyPlace {
       return 0;
     }
 
-    boolean strictNoSpoof = isStrictNoSpoof(expected);
     boolean needsDir = AtbSpoofPipeline.needsOrientation(expected);
     Item item = expected.getBlock().asItem();
     ItemStack testStack = (item != Items.AIR) ? new ItemStack(item) : ItemStack.EMPTY;
@@ -384,7 +336,7 @@ public final class AtbEasyPlace {
             return 2;
           }
         }
-        if (!strictNoSpoof && Config.get().allowSpoofFacing) {
+        if (Config.get().allowSpoofFacing) {
           if (needsLookUp(expected)) return 2;
           bestQuality = 1;
         }
@@ -426,7 +378,6 @@ public final class AtbEasyPlace {
     }
 
     Boolean upper = resolveUpperHalf(expected);
-    boolean strictNoSpoof = isStrictNoSpoof(expected);
     boolean needsDir = AtbSpoofPipeline.needsOrientation(expected);
     boolean lookUp = needsLookUp(expected);
     Item item = expected.getBlock().asItem();
@@ -462,7 +413,7 @@ public final class AtbEasyPlace {
           float yaw = lookYaw(eye, pt);
           boolean legitOk = AtbSpoofPipeline.isAngleRobust(player, Hand.MAIN_HAND, testStack, testHit, expected, yaw, pitch, isNoSpoofGate(expected) ? 4.0f : 3.0f);
           if (!legitOk) {
-            if (strictNoSpoof || !Config.get().allowSpoofFacing) continue;
+            if (!Config.get().allowSpoofFacing) continue;
             if (AtbSpoofPipeline.solveForPlayer(player, Hand.MAIN_HAND, testStack, testHit, expected) == null) continue;
             planNeedsSpoof = true;
           }
@@ -587,10 +538,9 @@ public final class AtbEasyPlace {
     BlockHitResult hit = new BlockHitResult(plan.hitPoint(), plan.supportFace(), plan.supportPos(), false);
     if (!plan.isFluidPlace() && AtbSpoofPipeline.needsOrientation(expected)) {
       if (!AtbSpoofPipeline.isServerViewRobust(
-        client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected, 3.0f
+        client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected, 2.5f
       )) {
-        if (isStrictNoSpoof(expected) || !Config.get().allowSpoofFacing) {
-          showTurnHint(client.player, Hand.MAIN_HAND, client.player.getMainHandStack(), hit, expected);
+        if (!Config.get().allowSpoofFacing) {
           clearManualLock();
           return false;
         }
@@ -599,7 +549,7 @@ public final class AtbEasyPlace {
         );
         if (rot != null) {
           AtbSpoofPipeline.enqueue(client.player, Hand.MAIN_HAND, hit, rot, targetPos, expected, false, delay,
-            () -> scheduleSwapBack(client, oldSlot));
+            () -> scheduleSwapBack(client, oldSlot), true);
           clearManualLock();
           return true;
         }
