@@ -17,6 +17,8 @@ public abstract class ClientPlayerEntityMixin {
   @Unique private boolean smartatb$nudgedReal;
   @Unique private float smartatb$savedYaw;
   @Unique private float smartatb$savedPitch;
+  @Unique private float smartatb$spoofYaw;
+  @Unique private float smartatb$spoofPitch;
   @Unique private boolean smartatb$nudgeFlip;
 
   @Inject(method = "sendMovementPackets", at = @At("HEAD"))
@@ -49,6 +51,7 @@ public abstract class ClientPlayerEntityMixin {
       return;
     }
 
+    AtbSpoofPipeline.syncSlot(mc);
     this.smartatb$savedYaw = self.getYaw();
     this.smartatb$savedPitch = self.getPitch();
 
@@ -57,6 +60,8 @@ public abstract class ClientPlayerEntityMixin {
     this.smartatb$nudgeFlip = !this.smartatb$nudgeFlip;
     float alignedPitch = MathHelper.clamp(target.pitch() + nudge, -89.4f, 89.4f);
 
+    this.smartatb$spoofYaw = alignedYaw;
+    this.smartatb$spoofPitch = alignedPitch;
     self.setYaw(alignedYaw);
     self.setPitch(alignedPitch);
     this.smartatb$spoofed = true;
@@ -73,10 +78,14 @@ public abstract class ClientPlayerEntityMixin {
       return;
     }
     if (this.smartatb$spoofed) {
-      self.setYaw(this.smartatb$savedYaw);
-      self.setPitch(this.smartatb$savedPitch);
-      this.smartatb$spoofed = false;
-      AtbSpoofPipeline.onMovementPacketSent(true, self.getYaw(), self.getPitch());
+      MinecraftClient mc = MinecraftClient.getInstance();
+      try {
+        AtbSpoofPipeline.executePendingAfterMove(mc, self, this.smartatb$spoofYaw, this.smartatb$spoofPitch);
+      } finally {
+        self.setYaw(this.smartatb$savedYaw);
+        self.setPitch(this.smartatb$savedPitch);
+        this.smartatb$spoofed = false;
+      }
       return;
     }
     AtbSpoofPipeline.recordServerRotation(self.getYaw(), self.getPitch());
