@@ -245,7 +245,7 @@ public final class AtbSpoofPipeline {
       return state.get(Properties.ORIENTATION).getFacing().getAxis().isHorizontal();
     }
     if (state.contains(Properties.FACING)) {
-      return state.get(Properties.FACING).getAxis().isHorizontal();
+      return true;
     }
     return state.contains(Properties.HORIZONTAL_FACING) || state.contains(Properties.ROTATION);
   }
@@ -470,18 +470,21 @@ public final class AtbSpoofPipeline {
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit,
     BlockState expected, float yaw, float pitch, float margin
   ) {
-    if (expectsHorizontalIn6Way(expected) && Math.abs(pitch) > 41.5f) return false;
-    return isRobustMatch(player, hand, stack, hit, expected, yaw, pitch, Math.max(margin, 2.5f));
+    boolean horiz6 = expectsHorizontalIn6Way(expected);
+    if (horiz6 && Math.abs(pitch) > 39.0f) return false;
+    float safeMargin = horiz6 ? Math.max(margin, 4.0f) : Math.max(margin, 2.5f);
+    return isRobustMatch(player, hand, stack, hit, expected, yaw, pitch, safeMargin);
   }
 
   public static boolean isCurrentViewRobust(
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, BlockState expected, float margin
   ) {
     if (Float.isNaN(wireYaw) || Float.isNaN(wirePitch)) return false;
-    if (expectsHorizontalIn6Way(expected) && (Math.abs(player.getPitch()) > 41.5f || Math.abs(wirePitch) > 41.5f)) {
+    boolean horiz6 = expectsHorizontalIn6Way(expected);
+    if (horiz6 && (Math.abs(player.getPitch()) > 39.0f || Math.abs(wirePitch) > 39.0f)) {
       return false;
     }
-    float safeMargin = Math.max(margin, 2.5f);
+    float safeMargin = horiz6 ? Math.max(margin, 4.0f) : Math.max(margin, 2.5f);
     return isRobustMatch(player, hand, stack, hit, expected, player.getYaw(), player.getPitch(), safeMargin)
       && isRobustMatch(player, hand, stack, hit, expected, wireYaw, wirePitch, safeMargin);
   }
@@ -490,11 +493,12 @@ public final class AtbSpoofPipeline {
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, BlockState expected, float margin
   ) {
     if (Float.isNaN(wireYaw) || Float.isNaN(wirePitch)) return false;
-    if (expectsHorizontalIn6Way(expected) && (Math.abs(player.getPitch()) > 41.5f || Math.abs(wirePitch) > 41.5f)) {
+    boolean horiz6 = expectsHorizontalIn6Way(expected);
+    if (horiz6 && (Math.abs(player.getPitch()) > 39.0f || Math.abs(wirePitch) > 39.0f)) {
       return false;
     }
     if (!isWireAimedAtFace(player, hit)) return false;
-    float safeMargin = Math.max(margin, 2.5f);
+    float safeMargin = horiz6 ? Math.max(margin, 4.0f) : Math.max(margin, 2.5f);
     return isRobustMatch(player, hand, stack, hit, expected, player.getYaw(), player.getPitch(), safeMargin)
       && isRobustMatch(player, hand, stack, hit, expected, wireYaw, wirePitch, safeMargin);
   }
@@ -505,7 +509,7 @@ public final class AtbSpoofPipeline {
     float curYaw = player.getYaw(), curPitch = player.getPitch();
     OrientationProfile prof = classify(expected);
 
-    if (isAngleRobust(player, hand, stack, hit, expected, curYaw, curPitch, 2.5f)) {
+    if (isAngleRobust(player, hand, stack, hit, expected, curYaw, curPitch, 3.0f)) {
       return new RotTarget(curYaw, curPitch);
     }
 
