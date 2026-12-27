@@ -42,7 +42,7 @@ public final class AtbEasyPlace {
   private static long lastHintMs = 0L;
 
   private static final double[][] UV_FULL = {
-    {0.50, 0.78}, {0.50, 0.70}, {0.50, 0.50},
+    {0.50, 0.88}, {0.50, 0.78}, {0.50, 0.70}, {0.50, 0.50},
     {0.70, 0.74}, {0.30, 0.74}, {0.70, 0.50},
     {0.30, 0.50}, {0.50, 0.30}, {0.68, 0.32}, {0.32, 0.32}
   };
@@ -74,6 +74,22 @@ public final class AtbEasyPlace {
     return b instanceof RepeaterBlock || b instanceof ComparatorBlock;
   }
 
+  public static boolean needsLookUp(BlockState s) {
+    if (s == null) return false;
+    Block b = s.getBlock();
+    if (b instanceof ObserverBlock && s.contains(Properties.FACING)) {
+      return s.get(Properties.FACING) == Direction.UP;
+    }
+    if (s.contains(Properties.ORIENTATION)) {
+      return s.get(Properties.ORIENTATION).getFacing() == Direction.DOWN;
+    }
+    if (s.contains(Properties.FACING)
+      && (b instanceof PistonBlock || b instanceof DispenserBlock)) {
+      return s.get(Properties.FACING) == Direction.DOWN;
+    }
+    return false;
+  }
+
   public static boolean isStrictNoSpoof(BlockState s) {
     if (s == null) return false;
     Block b = s.getBlock();
@@ -82,13 +98,7 @@ public final class AtbEasyPlace {
       return false;
     }
     if (b instanceof RepeaterBlock || b instanceof ComparatorBlock) return true;
-    if (s.contains(Properties.ORIENTATION)) {
-      Direction front = s.get(Properties.ORIENTATION).getFacing();
-      return front.getAxis().isHorizontal() || front == Direction.UP;
-    }
-    if (s.contains(Properties.FACING)) {
-      return s.get(Properties.FACING).getAxis().isHorizontal();
-    }
+    if (s.contains(Properties.ORIENTATION) || s.contains(Properties.FACING)) return true;
     return s.contains(Properties.HORIZONTAL_FACING) || s.contains(Properties.ROTATION);
   }
 
@@ -214,6 +224,13 @@ public final class AtbEasyPlace {
     long now = System.currentTimeMillis();
     if (now - lastHintMs < 450L) return;
     lastHintMs = now;
+    if (needsLookUp(expected)) {
+      player.sendMessage(
+        Text.literal("§e[EasyPlace] Dung thap hon 2 o va NHIN LEN de dat " + expected.getBlock().getName().getString()),
+        true
+      );
+      return;
+    }
     AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(player, hand, held, hit, expected);
     String dirTxt;
     if (rot == null) {
@@ -352,9 +369,9 @@ public final class AtbEasyPlace {
       if (upper != null && (face == Direction.UP || face == Direction.DOWN)
         && !((face == Direction.DOWN && upper) || (face == Direction.UP && !upper))) continue;
 
-      double[][] uvSamples = (face == Direction.UP)
+      double[][] uvSamples = (face == Direction.UP || face == Direction.DOWN)
         ? UV_FLOOR_UP
-        : (upper == null ? new double[][]{{0.50, 0.50}, {0.50, 0.72}, {0.50, 0.82}} : (upper ? UV_TOP : UV_BOT));
+        : (upper == null ? new double[][]{{0.50, 0.88}, {0.50, 0.72}, {0.50, 0.50}} : (upper ? UV_TOP : UV_BOT));
 
       for (double[] uv : uvSamples) {
         Vec3d pt = LegitRotator.facePoint(sup, face, uv[0], uv[1]);
@@ -410,6 +427,7 @@ public final class AtbEasyPlace {
     Boolean upper = resolveUpperHalf(expected);
     boolean strictNoSpoof = isStrictNoSpoof(expected);
     boolean needsDir = AtbSpoofPipeline.needsOrientation(expected);
+    boolean lookUp = needsLookUp(expected);
     Item item = expected.getBlock().asItem();
     ItemStack testStack = (item != Items.AIR) ? new ItemStack(item) : ItemStack.EMPTY;
 
@@ -425,7 +443,7 @@ public final class AtbEasyPlace {
 
       boolean interactive = isInteractiveBlock(world, sup);
       boolean mustSneak = Config.get().sneakBeforePlace || interactive;
-      double[][] uvs = (face == Direction.UP)
+      double[][] uvs = (face == Direction.UP || face == Direction.DOWN)
         ? UV_FLOOR_UP
         : (upper == null ? UV_FULL : (upper ? UV_TOP : UV_BOT));
 
@@ -451,7 +469,10 @@ public final class AtbEasyPlace {
 
         int clearNeighbors = countClearUvNeighbors(world, player, eye, sup, face, u, v, effReach);
         double centerDist = Math.hypot(u - 0.5, v - 0.5);
-        double pitchBonus = (needsDir && !planNeedsSpoof) ? Math.max(0.0, 39.0 - Math.abs(pitch)) * 0.6 : 0.0;
+        double pitchBonus = 0.0;
+        if (needsDir && !planNeedsSpoof) {
+          pitchBonus = lookUp ? Math.max(0.0, -pitch - 45.0) * 0.6 : Math.max(0.0, 39.0 - Math.abs(pitch)) * 0.6;
+        }
         double score = (planNeedsSpoof ? 0.0 : 160.0)
           + clearNeighbors * 12.0
           + pitchBonus
