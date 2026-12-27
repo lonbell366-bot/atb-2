@@ -234,6 +234,7 @@ public final class AtbWorld {
         double moved = Math.hypot(p.getX() - lastX, p.getZ() - lastZ);
         moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
         if (moved < 0.25) {
+          if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
           if (repath < 2) {
             repath++;
             path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), task.pos(), task.expected(), task.needsBreak(), task.needsAdjust(), planner.getCurrentY(), wantLegit);
@@ -264,7 +265,7 @@ public final class AtbWorld {
       BlockState act = c.world.getBlockState(task.pos());
       if (LayerPlanner.isMatch(act, task.expected())) { doneTask(); return; }
 
-      double reach = Math.min(4.00, Math.max(3.75, Config.get().maxPlaceReach));
+      double reach = Math.min(4.15, Math.max(3.95, Config.get().maxPlaceReach));
       if (task.needsBreak()) {
         if (act.isAir() || act.isReplaceable()) {
           LayerPlanner.Task replaceTask = new LayerPlanner.Task(task.pos(), task.expected(), task.phase(), false, false);
@@ -306,7 +307,7 @@ public final class AtbWorld {
           if (!delay.canAct(HumanDelay.ActionType.SNEAK_TOGGLE)) return;
           AtbMovement.setSneak(c, true); delay.markActed(HumanDelay.ActionType.SNEAK_TOGGLE); crouchTicks = 0; return;
         }
-        if (++crouchTicks < 2 || (!p.isSneaking() && crouchTicks < 5)) return;
+        if (++crouchTicks < 2 || (!p.isSneaking() && crouchTicks < 10)) return;
       }
 
       Optional<AtbEasyPlace.PlacementPlan> solved = easyPlace.solvePlacement(c.world, p, task.pos(), task.expected(), reach);
@@ -324,7 +325,7 @@ public final class AtbWorld {
       }
 
       plan = solved.get(); postRotTicks = 0;
-      if (rotator.verifyLegitRaycast(c, plan.supportPos(), plan.supportFace(), Math.min(4.10, reach + 0.1)) != null) {
+      if (rotator.verifyLegitRaycast(c, plan.supportPos(), plan.supportFace(), Math.min(4.25, reach + 0.1)) != null) {
         postRotTicks = 1; state = State.ACTING; return;
       }
       if (!delay.canAct(HumanDelay.ActionType.ROTATE_RETARGET)) return;
@@ -373,6 +374,12 @@ public final class AtbWorld {
     private void handleActing(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (rotator.isRotating() || task == null || plan == null || !AtbMovement.isPlayerStopped(p)) return;
       if (AtbSpoofPipeline.isCoolingDown()) return;
+
+      if (Config.get().sneakBeforePlace && !plan.isFluidPlace() && !p.isSneaking()) {
+        AtbMovement.setSneak(c, true);
+        enterAim();
+        return;
+      }
 
       BlockState act = c.world.getBlockState(task.pos());
       int needSettleTicks = !act.getFluidState().isEmpty() ? 3 : 2;
