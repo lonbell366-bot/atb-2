@@ -105,6 +105,12 @@ public final class AtbSpoofPipeline {
   public static ConfirmOutcome getLastOutcome() { return lastOutcome; }
   public static BlockState getLastServerState() { return lastServerState; }
 
+  public static boolean isWireSyncedWithPlayer(ClientPlayerEntity player) {
+    if (player == null || Float.isNaN(wireYaw) || Float.isNaN(wirePitch)) return false;
+    return Math.abs(MathHelper.wrapDegrees(wireYaw - player.getYaw())) < 0.75f
+      && Math.abs(wirePitch - player.getPitch()) < 0.75f;
+  }
+
   public static String getWireDebug() {
     if (Float.isNaN(lastPlacedWireYaw) || Float.isNaN(lastPlacedWirePitch)) return "";
     return " [" + (lastPlaceUsedSpoof ? "S" : "R")
@@ -169,7 +175,7 @@ public final class AtbSpoofPipeline {
       && Math.abs(wirePitch - rot.pitch()) < 0.35f;
   }
 
-  private static boolean isWireAimedAtFace(ClientPlayerEntity player, BlockHitResult hit) {
+  public static boolean isWireAimedAtFace(ClientPlayerEntity player, BlockHitResult hit) {
     if (player == null || hit == null || Float.isNaN(wireYaw) || Float.isNaN(wirePitch)) return false;
     MinecraftClient mc = MinecraftClient.getInstance();
     if (mc == null || mc.world == null) return false;
