@@ -91,14 +91,19 @@ public final class AtbEasyPlace {
   }
 
   public static boolean isStrictNoSpoof(BlockState s) {
-    if (s == null) return false;
+    if (s == null || needsLookUp(s)) return false;
     Block b = s.getBlock();
     if (b instanceof HopperBlock || b instanceof WallTorchBlock || b instanceof LadderBlock
       || b instanceof TripwireHookBlock || b instanceof RodBlock) {
       return false;
     }
     if (b instanceof RepeaterBlock || b instanceof ComparatorBlock) return true;
-    if (s.contains(Properties.ORIENTATION) || s.contains(Properties.FACING)) return true;
+    if (s.contains(Properties.ORIENTATION)) {
+      return s.get(Properties.ORIENTATION).getFacing().getAxis().isHorizontal();
+    }
+    if (s.contains(Properties.FACING)) {
+      return s.get(Properties.FACING).getAxis().isHorizontal();
+    }
     return s.contains(Properties.HORIZONTAL_FACING) || s.contains(Properties.ROTATION);
   }
 
@@ -224,13 +229,6 @@ public final class AtbEasyPlace {
     long now = System.currentTimeMillis();
     if (now - lastHintMs < 450L) return;
     lastHintMs = now;
-    if (needsLookUp(expected)) {
-      player.sendMessage(
-        Text.literal("§e[EasyPlace] Dung thap hon 2 o va NHIN LEN de dat " + expected.getBlock().getName().getString()),
-        true
-      );
-      return;
-    }
     AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(player, hand, held, hit, expected);
     String dirTxt;
     if (rot == null) {
@@ -386,7 +384,10 @@ public final class AtbEasyPlace {
             return 2;
           }
         }
-        if (!strictNoSpoof && Config.get().allowSpoofFacing) bestQuality = 1;
+        if (!strictNoSpoof && Config.get().allowSpoofFacing) {
+          if (needsLookUp(expected)) return 2;
+          bestQuality = 1;
+        }
       }
     }
     return bestQuality;
