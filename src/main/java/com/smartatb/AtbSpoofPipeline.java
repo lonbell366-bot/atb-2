@@ -45,7 +45,7 @@ public final class AtbSpoofPipeline {
 
   public enum ConfirmOutcome { NONE, CONFIRMED, REVERTED, MISMATCH }
 
-  private enum Stage { WAIT_REAL_AIM, SEND_SPOOF, READY_PLACE, POST_HOLD }
+  private enum Stage { WAIT_REAL_AIM, SEND_AND_PLACE }
   private enum OrientationProfile { NONE, HORIZONTAL_4, FULL_6, ORIENTATION_12, ROTATION_16, GENERIC_FALLBACK }
 
   private static final class PendingPlace {
@@ -143,36 +143,12 @@ public final class AtbSpoofPipeline {
   public static void onWireRotationSent(float sentYaw, float sentPitch) {
     wireYaw = sentYaw;
     wirePitch = sentPitch;
-
-    PendingPlace p = pending;
-    if (p == null) return;
-
-    if (p.stage == Stage.POST_HOLD) return;
-
-    if (p.stage == Stage.WAIT_REAL_AIM) {
-      p.stage = Stage.SEND_SPOOF;
-      p.waitTicks = 0;
-      return;
-    }
-
-    if (p.stage == Stage.SEND_SPOOF) {
-      if (wireMatches(p.rot)) {
-        p.stage = Stage.READY_PLACE;
-        p.waitTicks = 0;
-      }
-      return;
-    }
-
-    if (p.stage == Stage.READY_PLACE && !wireMatches(p.rot)) {
-      p.stage = Stage.SEND_SPOOF;
-      p.waitTicks = 0;
-    }
   }
 
   private static boolean wireMatches(RotTarget rot) {
     if (rot == null || Float.isNaN(wireYaw) || Float.isNaN(wirePitch)) return false;
-    return Math.abs(MathHelper.wrapDegrees(wireYaw - rot.yaw())) < 0.35f
-      && Math.abs(wirePitch - rot.pitch()) < 0.35f;
+    return Math.abs(MathHelper.wrapDegrees(wireYaw - rot.yaw())) < 0.5f
+      && Math.abs(wirePitch - rot.pitch()) < 0.5f;
   }
 
   public static boolean isWireAimedAtFace(ClientPlayerEntity player, BlockHitResult hit) {
@@ -241,11 +217,12 @@ public final class AtbSpoofPipeline {
       || b instanceof TripwireHookBlock || b instanceof RodBlock) {
       return false;
     }
+    if (AtbEasyPlace.needsLookUp(state)) return false;
     if (state.contains(Properties.ORIENTATION)) {
       return state.get(Properties.ORIENTATION).getFacing().getAxis().isHorizontal();
     }
     if (state.contains(Properties.FACING)) {
-      return true;
+      return state.get(Properties.FACING).getAxis().isHorizontal();
     }
     return state.contains(Properties.HORIZONTAL_FACING) || state.contains(Properties.ROTATION);
   }
@@ -271,34 +248,22 @@ public final class AtbSpoofPipeline {
   public static void onRealAimPacketCycleFinished() {
     PendingPlace p = pending;
     if (p != null && p.stage == Stage.WAIT_REAL_AIM) {
-      p.stage = Stage.SEND_SPOOF;
+      p.stage = Stage.SEND_AND_PLACE;
       p.waitTicks = 0;
     }
   }
 
   public static RotTarget peekSpoofRotation() {
     PendingPlace p = pending;
-    if (p == null) return null;
-    return (p.stage == Stage.SEND_SPOOF || p.stage == Stage.POST_HOLD) ? p.rot : null;
+    return (p != null && p.stage == Stage.SEND_AND_PLACE) ? p.rot : null;
   }
 
   public static void onMovementPacketSent(boolean verified, float sentYaw, float sentPitch) {
     PendingPlace p = pending;
     if (p == null) return;
-    if (p.stage == Stage.POST_HOLD) {
+    if (!verified && ++p.waitTicks > 5) {
       pending = null;
-      return;
-    }
-    if (!verified) {
-      if (++p.waitTicks > 5) {
-        pending = null;
-        AtbDiagnostics.warn("SPOOF_TIMEOUT", "Khong gui duoc goi tin xoay len server", p.hit.getBlockPos());
-      }
-      return;
-    }
-    if (p.stage == Stage.SEND_SPOOF && wireMatches(p.rot)) {
-      p.stage = Stage.READY_PLACE;
-      p.waitTicks = 0;
+      AtbDiagnostics.warn("SPOOF_TIMEOUT", "Khong gui duoc goi tin xoay len server", p.hit.getBlockPos());
     }
   }
 
@@ -311,64 +276,47 @@ public final class AtbSpoofPipeline {
     BlockPos targetPos, BlockState expectedState, boolean isFluid,
     HumanDelay delay, Runnable onFinished
   ) {
-    Stage startStage = isWireAimedAtFace(player, hit) ? Stage.SEND_SPOOF : Stage.WAIT_REAL_AIM;
+    Stage startStage = isWireAimedAtFace(player, hit) ? Stage.SEND_AND_PLACE : Stage.WAIT_REAL_AIM;
     pending = new PendingPlace(player, hand, hit, rot, targetPos, expectedState, isFluid, delay, onFinished, startStage);
   }
 
-  public static void onStartClientTick(MinecraftClient client) {
+  public static void executePendingAfterMove(
+    MinecraftClient client, ClientPlayerEntity player, float sentYaw, float sentPitch
+  ) {
     PendingPlace p = pending;
-    if (p == null) return;
-    if (client.player == null || client.world == null || client.interactionManager == null
+    if (p == null || p.stage != Stage.SEND_AND_PLACE) return;
+    if (client == null || client.world == null || client.interactionManager == null
       || client.getNetworkHandler() == null || client.currentScreen != null
-      || !client.player.isAlive() || p.player != client.player) {
+      || !player.isAlive() || p.player != player) {
       pending = null;
-      return;
-    }
-
-    if (p.stage == Stage.POST_HOLD) {
-      if (++p.waitTicks > 2) pending = null;
-      return;
-    }
-
-    if (p.stage != Stage.READY_PLACE) {
-      if (++p.waitTicks > 8) {
-        pending = null;
-        AtbDiagnostics.warn("SPOOF_TIMEOUT", "Het thoi gian cho dong bo goc xoay EasyPlace", p.hit.getBlockPos());
-      }
       return;
     }
 
     if (!wireMatches(p.rot)) {
-      p.stage = Stage.SEND_SPOOF;
-      p.waitTicks = 0;
+      if (++p.waitTicks > 6) {
+        pending = null;
+        AtbDiagnostics.warn("SPOOF_TIMEOUT", "Khong dong bo duoc goc xoay EasyPlace", p.hit.getBlockPos());
+      }
       return;
     }
 
+    pending = null;
     if (!p.isFluid && p.targetPos != null && !client.world.getBlockState(p.targetPos).isReplaceable()) {
-      pending = null;
       return;
     }
 
-    ClientPlayerEntity player = client.player;
     Entity ent = player;
-    float origYaw = player.getYaw(), origPitch = player.getPitch();
     float origLastYaw = ent.lastYaw, origLastPitch = ent.lastPitch;
     float origHead = player.headYaw, origLastHead = player.lastHeadYaw, origBody = player.bodyYaw;
 
     replaying = true;
     AtbEasyPlace.internalPlacing = true;
     try {
-      syncSlot(client);
-
-      float sy = alignYawNear(origYaw, p.rot.yaw());
-      float sp = MathHelper.clamp(p.rot.pitch(), -89.4f, 89.4f);
-      player.setYaw(sy);
-      player.setPitch(sp);
-      ent.lastYaw = sy;
-      ent.lastPitch = sp;
-      player.headYaw = sy;
-      player.lastHeadYaw = sy;
-      player.bodyYaw = sy;
+      ent.lastYaw = sentYaw;
+      ent.lastPitch = sentPitch;
+      player.headYaw = sentYaw;
+      player.lastHeadYaw = sentYaw;
+      player.bodyYaw = sentYaw;
 
       if (p.targetPos != null && p.expectedState != null) {
         trackPlacedBlock(p.targetPos, p.expectedState, p.isFluid);
@@ -380,18 +328,13 @@ public final class AtbSpoofPipeline {
       }
       if (res.isAccepted()) {
         player.swingHand(p.hand);
-        p.stage = Stage.POST_HOLD;
-        p.waitTicks = 0;
-        cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 110L);
+        cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 100L);
       } else {
-        pending = null;
         cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 180L);
       }
       if (p.delay != null) p.delay.markActed(HumanDelay.ActionType.PLACE_BLOCK);
       if (p.onFinished != null) p.onFinished.run();
     } finally {
-      player.setYaw(origYaw);
-      player.setPitch(origPitch);
       ent.lastYaw = origLastYaw;
       ent.lastPitch = origLastPitch;
       player.headYaw = origHead;
@@ -399,6 +342,21 @@ public final class AtbSpoofPipeline {
       player.bodyYaw = origBody;
       AtbEasyPlace.internalPlacing = false;
       replaying = false;
+    }
+  }
+
+  public static void onStartClientTick(MinecraftClient client) {
+    PendingPlace p = pending;
+    if (p == null) return;
+    if (client.player == null || client.world == null || client.interactionManager == null
+      || client.getNetworkHandler() == null || client.currentScreen != null
+      || !client.player.isAlive() || p.player != client.player) {
+      pending = null;
+      return;
+    }
+    if (++p.waitTicks > 8) {
+      pending = null;
+      AtbDiagnostics.warn("SPOOF_TIMEOUT", "Het thoi gian cho dong bo goc xoay EasyPlace", p.hit.getBlockPos());
     }
   }
   public static BlockState simulate(
