@@ -14,6 +14,7 @@ import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 
+import java.lang.reflect.Method;
 import java.util.*;
 import java.util.function.Predicate;
 
@@ -22,6 +23,43 @@ public final class AtbLitematica {
   public record SchematicHit(BlockPos pos, BlockState state) {}
   public record SyncedSchematic(String displayName, Map<BlockPos, BlockState> worldBlocks) {}
   private static final class PosList extends ArrayList<BlockPos> {}
+
+  private record LayerFilter(boolean active, String mode, String axis, int singleVal, int minVal, int maxVal, Object rangeObj, Method withinIntMethod) {
+    boolean allows(int x, int y, int z) {
+      if (!active) return true;
+      if (rangeObj != null && withinIntMethod != null) {
+        try {
+          return Boolean.TRUE.equals(withinIntMethod.invoke(rangeObj, x, y, z));
+        } catch (Throwable ignored) {}
+      }
+      int coord = "X".equalsIgnoreCase(axis) ? x : ("Z".equalsIgnoreCase(axis) ? z : y);
+      return switch (mode) {
+        case "SINGLE_LAYER" -> coord == singleVal;
+        case "ALL_BELOW" -> coord <= maxVal;
+        case "ALL_ABOVE" -> coord >= minVal;
+        case "LAYER_RANGE" -> coord >= minVal && coord <= maxVal;
+        default -> true;
+      };
+    }
+
+    int clampMinY(int y1) {
+      if (!active || !"Y".equalsIgnoreCase(axis)) return y1;
+      return switch (mode) {
+        case "SINGLE_LAYER" -> Math.max(y1, singleVal);
+        case "ALL_ABOVE", "LAYER_RANGE" -> Math.max(y1, minVal);
+        default -> y1;
+      };
+    }
+
+    int clampMaxY(int y2) {
+      if (!active || !"Y".equalsIgnoreCase(axis)) return y2;
+      return switch (mode) {
+        case "SINGLE_LAYER" -> Math.min(y2, singleVal);
+        case "ALL_BELOW", "LAYER_RANGE" -> Math.min(y2, maxVal);
+        default -> y2;
+      };
+    }
+  }
 
   private AtbLitematica() {}
 
@@ -33,10 +71,57 @@ public final class AtbLitematica {
     } catch (Throwable ignored) { return null; }
   }
 
+  private static LayerFilter readLitematicaLayerFilter() {
+    try {
+      Class<?> dm = Class.forName("fi.dy.masa.litematica.data.DataManager");
+      Object lr = dm.getMethod("getRenderLayerRange").invoke(null);
+      if (lr == null) return new LayerFilter(false, "ALL", "Y", 0, Integer.MIN_VALUE, Integer.MAX_VALUE, null, null);
+
+      Object modeObj = lr.getClass().getMethod("getLayerMode").invoke(lr);
+      String mode = (modeObj != null) ? modeObj.toString().toUpperCase(Locale.ROOT) : "ALL";
+      if (mode.equals("ALL") || mode.isBlank()) {
+        return new LayerFilter(false, "ALL", "Y", 0, Integer.MIN_VALUE, Integer.MAX_VALUE, lr, null);
+      }
+
+      String axis = "Y";
+      try {
+        Object ax = lr.getClass().getMethod("getAxis").invoke(lr);
+        if (ax != null) axis = ax.toString().toUpperCase(Locale.ROOT);
+      } catch (Throwable ignored) {}
+
+      int singleVal = invokeInt(lr, "getLayerSingle", 0);
+      int belowVal = invokeInt(lr, "getLayerBelow", Integer.MAX_VALUE);
+      int aboveVal = invokeInt(lr, "getLayerAbove", Integer.MIN_VALUE);
+      int rangeMin = invokeInt(lr, "getLayerRangeMin", Integer.MIN_VALUE);
+      int rangeMax = invokeInt(lr, "getLayerRangeMax", Integer.MAX_VALUE);
+
+      int minVal = "ALL_ABOVE".equals(mode) ? aboveVal : rangeMin;
+      int maxVal = "ALL_BELOW".equals(mode) ? belowVal : rangeMax;
+
+      Method m = null;
+      try {
+        m = lr.getClass().getMethod("isPositionWithinRange", int.class, int.class, int.class);
+      } catch (Throwable ignored) {}
+
+      return new LayerFilter(true, mode, axis, singleVal, minVal, maxVal, lr, m);
+    } catch (Throwable ignored) {
+      return new LayerFilter(false, "ALL", "Y", 0, Integer.MIN_VALUE, Integer.MAX_VALUE, null, null);
+    }
+  }
+
+  private static int invokeInt(Object obj, String method, int def) {
+    try {
+      Object v = obj.getClass().getMethod(method).invoke(obj);
+      if (v instanceof Number n) return n.intValue();
+    } catch (Throwable ignored) {}
+    return def;
+  }
+
   public static Optional<SyncedSchematic> readActiveSchematic(MinecraftClient client) {
     World schemWorld = getSchematicWorld();
     if (schemWorld == null || client.player == null) return Optional.empty();
 
+    LayerFilter filter = readLitematicaLayerFilter();
     Map<BlockPos, BlockState> blocks = new HashMap<>();
     String name = "Litematica";
 
@@ -61,13 +146,13 @@ public final class AtbLitematica {
             try { boxesObj = p.getClass().getMethod(mName).invoke(p); break; } catch (Throwable ignored) {}
           }
           if (boxesObj instanceof Map<?, ?> mapBoxes) {
-            for (Object box : mapBoxes.values()) scanBox(schemWorld, box, blocks);
+            for (Object box : mapBoxes.values()) scanBox(schemWorld, box, filter, blocks);
           } else if (boxesObj instanceof Collection<?> colBoxes) {
-            for (Object box : colBoxes) scanBox(schemWorld, box, blocks);
+            for (Object box : colBoxes) scanBox(schemWorld, box, filter, blocks);
           } else {
             try {
               Object enc = p.getClass().getMethod("getEnclosingBox").invoke(p);
-              if (enc != null) scanBox(schemWorld, enc, blocks);
+              if (enc != null) scanBox(schemWorld, enc, filter, blocks);
             } catch (Throwable ignored) {}
           }
         }
@@ -76,12 +161,14 @@ public final class AtbLitematica {
 
     if (blocks.isEmpty()) {
       BlockPos c = client.player.getBlockPos();
-      int r = 48, minY = Math.max(schemWorld.getBottomY(), c.getY() - 24);
-      int maxY = Math.min(schemWorld.getTopYInclusive(), c.getY() + 40);
+      int r = 48;
+      int minY = filter.clampMinY(Math.max(schemWorld.getBottomY(), c.getY() - 24));
+      int maxY = filter.clampMaxY(Math.min(schemWorld.getTopYInclusive(), c.getY() + 40));
       BlockPos.Mutable m = new BlockPos.Mutable();
       for (int y = minY; y <= maxY; y++) {
         for (int x = c.getX() - r; x <= c.getX() + r; x++) {
           for (int z = c.getZ() - r; z <= c.getZ() + r; z++) {
+            if (!filter.allows(x, y, z)) continue;
             m.set(x, y, z);
             BlockState st = schemWorld.getBlockState(m);
             if (!st.isAir()) blocks.put(m.toImmutable(), st);
@@ -92,12 +179,14 @@ public final class AtbLitematica {
     return blocks.isEmpty() ? Optional.empty() : Optional.of(new SyncedSchematic(name, blocks));
   }
 
-  private static void scanBox(World w, Object box, Map<BlockPos, BlockState> out) {
+  private static void scanBox(World w, Object box, LayerFilter filter, Map<BlockPos, BlockState> out) {
     if (box == null) return;
     BlockPos p1 = tryPos(box, "getPos1", "pos1"), p2 = tryPos(box, "getPos2", "pos2");
     if (p1 == null || p2 == null) return;
     int x1 = Math.min(p1.getX(), p2.getX()), x2 = Math.max(p1.getX(), p2.getX());
-    int y1 = Math.min(p1.getY(), p2.getY()), y2 = Math.max(p1.getY(), p2.getY());
+    int y1 = filter.clampMinY(Math.min(p1.getY(), p2.getY()));
+    int y2 = filter.clampMaxY(Math.max(p1.getY(), p2.getY()));
+    if (y1 > y2) return;
     int z1 = Math.min(p1.getZ(), p2.getZ()), z2 = Math.max(p1.getZ(), p2.getZ());
     if ((long) (x2 - x1 + 1) * (y2 - y1 + 1) * (z2 - z1 + 1) > 2_000_000L) return;
 
@@ -105,6 +194,7 @@ public final class AtbLitematica {
     for (int y = y1; y <= y2; y++) {
       for (int x = x1; x <= x2; x++) {
         for (int z = z1; z <= z2; z++) {
+          if (!filter.allows(x, y, z)) continue;
           m.set(x, y, z);
           BlockState st = w.getBlockState(m);
           if (!st.isAir()) out.put(m.toImmutable(), st);
@@ -129,6 +219,7 @@ public final class AtbLitematica {
   public static Optional<SchematicHit> raycastSchematicTarget(MinecraftClient client, LayerPlanner planner, double maxReach) {
     if (client.player == null || client.world == null) return Optional.empty();
     World schemWorld = getSchematicWorld();
+    LayerFilter filter = readLitematicaLayerFilter();
     Vec3d eye = client.player.getEyePos(), dir = client.player.getRotationVec(1.0f);
     BlockPos last = null;
 
@@ -136,6 +227,7 @@ public final class AtbLitematica {
       BlockPos pos = BlockPos.ofFloored(eye.add(dir.multiply(d)));
       if (pos.equals(last)) continue;
       last = pos;
+      if (!filter.allows(pos.getX(), pos.getY(), pos.getZ())) continue;
 
       BlockState expected = null;
       if (schemWorld != null) {
@@ -380,7 +472,7 @@ public final class AtbLitematica {
     ) {
       double dist = Math.sqrt(t.pos.getSquaredDistance(playerPos));
       double score = dist + failCounts.getOrDefault(t.pos, 0) * 10.0;
-      if (t.needsBreak && close) score -= 12.0;
+      if (t.needsBreak && close) score -= 10.0;
       if (t.needsAdjust && close) score -= 14.0;
       if (close && AtbMovement.isLegitNoSpoofNow(client, player, t, easyPlace)) score -= 2.0;
 
@@ -464,6 +556,10 @@ public final class AtbLitematica {
             item = exp.getBlock().asItem();
           }
 
+          if (needsBreak && !hasExposedFace(world, pos)) {
+            continue;
+          }
+
           if (!adjust && !needsBreak) {
             if (item == Items.AIR) continue;
             if (!InvHelper.hasItemAnywhere(inv, item)) {
@@ -533,6 +629,15 @@ public final class AtbLitematica {
         scanY = layers.higherKey(y);
       }
       return Optional.empty();
+    }
+
+    private boolean hasExposedFace(ClientWorld world, BlockPos pos) {
+      for (Direction d : Direction.values()) {
+        BlockPos np = pos.offset(d);
+        BlockState s = world.getBlockState(np);
+        if (s.isAir() || s.isReplaceable() || s.getCollisionShape(world, np).isEmpty()) return true;
+      }
+      return false;
     }
 
     private boolean hasSupportForExpected(ClientWorld world, BlockPos pos, BlockState exp) {
