@@ -89,7 +89,7 @@ public final class AtbMovement {
     double reach = hasWater
       ? Math.min(3.40, Math.max(3.10, Config.get().closePlaceReach))
       : (allowSpoof
-          ? Math.min(3.80, Math.max(3.45, Config.get().closePlaceReach))
+          ? Math.min(3.85, Math.max(3.50, Config.get().closePlaceReach))
           : Math.min(3.95, Math.max(3.75, Config.get().closePlaceReach)));
 
     if (player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(t.pos())) > (reach + 0.45) * (reach + 0.45)) return false;
@@ -98,7 +98,8 @@ public final class AtbMovement {
     }
     Optional<AtbEasyPlace.PlacementPlan> opt = easyPlace.solvePlacement(client.world, player, t.pos(), t.expected(), reach);
     if (opt.isEmpty()) return false;
-    return allowSpoof || !opt.get().needsSpoof();
+    boolean effectiveAllowSpoof = allowSpoof && !AtbEasyPlace.isStrictNoSpoof(t.expected());
+    return effectiveAllowSpoof || !opt.get().needsSpoof();
   }
 
   public static BlockHitResult findVisibleTargetHit(MinecraftClient c, ClientPlayerEntity p, BlockPos targetPos, double maxReach) {
@@ -208,11 +209,11 @@ public final class AtbMovement {
     }
     if (hit == null) return false;
 
-    boolean noSpoof = AtbEasyPlace.isNoSpoofGate(expected);
+    boolean strictNoSpoof = AtbEasyPlace.isStrictNoSpoof(expected);
     boolean needsDir = !plan.isFluidPlace() && AtbSpoofPipeline.needsOrientation(expected);
     if (needsDir) {
       if (!AtbSpoofPipeline.isServerViewRobust(p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected, 2.5f)) {
-        if (noSpoof || !Config.get().allowSpoofFacing) return false;
+        if (strictNoSpoof || !Config.get().allowSpoofFacing) return false;
         AtbSpoofPipeline.RotTarget rot = AtbSpoofPipeline.solveForPlayer(
           p, Hand.MAIN_HAND, p.getMainHandStack(), hit, expected
         );
@@ -220,6 +221,8 @@ public final class AtbMovement {
         AtbSpoofPipeline.enqueue(p, Hand.MAIN_HAND, hit, rot, plan.targetPos(), expected, false, delay, null);
         return true;
       }
+    } else if (!plan.isFluidPlace() && !AtbSpoofPipeline.isWireAimedAtFace(p, hit)) {
+      return false;
     }
     return placeHit(c, p, hit, plan.targetPos(), expected, plan.isFluidPlace(), delay);
   }
@@ -247,7 +250,7 @@ public final class AtbMovement {
       double dyCur = Math.abs(p.getY() - cur.getY());
       boolean nextIsSpecial = (idx + 1 < path.size())
         && (cur.getSquaredDistance(path.get(idx + 1)) > 2.5 || path.get(idx + 1).getY() != cur.getY());
-      double thresh = nextIsSpecial ? 0.28 : 0.36;
+      double thresh = nextIsSpecial ? 0.26 : 0.34;
       if (dCur < thresh && dyCur <= 0.65) { idx++; continue; }
       break;
     }
@@ -265,7 +268,7 @@ public final class AtbMovement {
     if (dist < 0.14) { releaseMoveKeys(c); return; }
 
     float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-    float yawDiff = steerYawSmoothGcd(c, p, desiredYaw, 32.0f);
+    float yawDiff = steerYawSmoothGcd(c, p, desiredYaw, 34.0f);
     levelPitchWhileWalking(c, p, 14.0f);
 
     int playerY = p.getBlockPos().getY();
@@ -276,7 +279,7 @@ public final class AtbMovement {
     boolean isGapJump = (node.getY() == playerY) && dist > 1.35 && airAheadMid;
 
     releaseSideKeys(c);
-    float maxWalkAngle = isGapJump ? 18.0f : 35.0f;
+    float maxWalkAngle = isGapJump ? 12.0f : 26.0f;
     boolean walkForward = yawDiff < maxWalkAngle;
     c.options.forwardKey.setPressed(walkForward);
 
@@ -284,34 +287,40 @@ public final class AtbMovement {
     boolean onIce = isStandingOnIce(c, p);
     long now = System.currentTimeMillis();
 
-    if (inWater && (goingUp || p.horizontalCollision || p.isSubmergedInWater())) {
+    if (inWater) {
       setSneak(c, false);
-      c.options.jumpKey.setPressed(true);
-      noSneakUntilMs = now + 400L;
-    } else if (jumpHoldTicks > 0) {
+      c.options.jumpKey.setPressed(goingUp || p.horizontalCollision || p.isSubmergedInWater() || p.getY() < node.getY() - 0.1);
+      noSneakUntilMs = now + 450L;
+      return;
+    }
+
+    if (isGapJump && walkForward) {
+      c.options.sprintKey.setPressed(true);
+    }
+
+    if (jumpHoldTicks > 0) {
       jumpHoldTicks--;
       c.options.jumpKey.setPressed(jumpHoldTicks > 0);
     } else if (walkForward && p.isOnGround() && (
-      (isGapJump && isAirFloor(c, p.getX() + dirX * 0.36, p.getY() - 0.25, p.getZ() + dirZ * 0.36))
+      (isGapJump && isAirFloor(c, p.getX() + dirX * 0.42, p.getY() - 0.25, p.getZ() + dirZ * 0.42))
         || (goingUp && dist <= 1.25)
         || (p.horizontalCollision && !goingDown && !airAheadMid)
     )) {
       setSneak(c, false);
-      c.options.sprintKey.setPressed(isGapJump);
       c.options.jumpKey.setPressed(true);
-      jumpHoldTicks = 2;
-      noSneakUntilMs = now + 540L;
+      jumpHoldTicks = isGapJump ? 3 : 2;
+      noSneakUntilMs = now + 560L;
     } else {
       c.options.jumpKey.setPressed(false);
     }
 
     if (isGapJump && !walkForward) {
       setSneak(c, true);
-    } else if (inWater || !p.isOnGround() || goingUp || goingDown || nextGoingDown || isGapJump || now < noSneakUntilMs) {
+    } else if (!p.isOnGround() || goingUp || goingDown || nextGoingDown || isGapJump || now < noSneakUntilMs) {
       setSneak(c, false);
     } else {
       boolean nearLedge = Config.get().safeWalk && isMovingTowardAnyLedge(c, p, dirX, dirZ);
-      boolean narrowWalk = Config.get().safeWalk && isNarrowLedge(c, p) && (yawDiff > 16.0f || dist < 0.9);
+      boolean narrowWalk = Config.get().safeWalk && isNarrowLedge(c, p) && (yawDiff > 12.0f || dist < 1.0);
       setSneak(c, nearLedge || narrowWalk || (onIce && dist < 1.25));
     }
   }
@@ -372,10 +381,10 @@ public final class AtbMovement {
     if (c.world == null) return false;
     double y1 = p.getY() - 0.25;
     if (isAirFloor(c, p.getX(), y1, p.getZ())) return true;
-    double rx = -dirZ, rz = dirX, ax = p.getX() + dirX * 0.40, az = p.getZ() + dirZ * 0.40;
+    double rx = -dirZ, rz = dirX, ax = p.getX() + dirX * 0.42, az = p.getZ() + dirZ * 0.42;
     return isAirFloor(c, ax, y1, az)
-      || isAirFloor(c, ax + rx * 0.28, y1, az + rz * 0.28)
-      || isAirFloor(c, ax - rx * 0.28, y1, az - rz * 0.28);
+      || isAirFloor(c, ax + rx * 0.30, y1, az + rz * 0.30)
+      || isAirFloor(c, ax - rx * 0.30, y1, az - rz * 0.30);
   }
 
   public static boolean keepSafeWalk(MinecraftClient c) {
