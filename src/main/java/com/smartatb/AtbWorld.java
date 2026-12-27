@@ -131,7 +131,6 @@ public final class AtbWorld {
     private boolean wantsLegitStand(LayerPlanner.Task t) {
       if (t == null || t.needsBreak() || t.needsAdjust() || AtbEasyPlace.needsLookUp(t.expected())) return false;
       return forceLegitPositions.contains(t.pos())
-        || AtbEasyPlace.isStrictNoSpoof(t.expected())
         || AtbSpoofPipeline.prefersLegitStandSpot(t.expected());
     }
 
@@ -211,10 +210,7 @@ public final class AtbWorld {
       pathIdx = AtbMovement.advancePathIndex(p, path, pathIdx);
       if (pathIdx >= path.size()) {
         AtbMovement.releaseMoveKeys(c);
-        boolean readyEnd = loaded && (AtbEasyPlace.isStrictNoSpoof(task.expected()) && !task.needsBreak() && !task.needsAdjust()
-          ? AtbMovement.isLegitNoSpoofNow(c, p, task, easyPlace)
-          : AtbMovement.canPlaceNow(c, p, task, easyPlace));
-        if (readyEnd) {
+        if (loaded && AtbMovement.canPlaceNow(c, p, task, easyPlace)) {
           enterAim();
         } else if (p.getBlockPos().getY() == task.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(task.pos()) <= 4.5) {
           peekMs = now; state = State.EDGE_PEEK;
@@ -250,10 +246,7 @@ public final class AtbWorld {
 
     private void handleEdgePeek(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (task == null) { state = State.SELECT; return; }
-      boolean ok = (AtbEasyPlace.isStrictNoSpoof(task.expected()) && !task.needsBreak() && !task.needsAdjust())
-        ? AtbMovement.isLegitNoSpoofNow(c, p, task, easyPlace)
-        : AtbMovement.canPlaceNow(c, p, task, easyPlace);
-      if (ok) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
+      if (AtbMovement.canPlaceNow(c, p, task, easyPlace)) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
       if (now - peekMs > 1100L) { AtbMovement.releaseMoveKeys(c); failTask(task.pos()); return; }
       AtbMovement.sneakEdgePeek(c, task.pos(), rotator);
     }
@@ -406,7 +399,7 @@ public final class AtbWorld {
         failTask(task.pos()); return;
       }
       if (Config.get().verifyServerBlockState) {
-        verifyMs = now + (AtbSpoofPipeline.isBusy() ? 160L : 0L);
+        verifyMs = now;
         state = State.VERIFYING;
       } else {
         doneTask();
@@ -455,7 +448,9 @@ public final class AtbWorld {
         return;
       }
 
-      long elapsed = now - verifyMs;
+      long trackedAt = AtbSpoofPipeline.getTrackedAtMs();
+      long refMs = (trackedAt > 0L) ? Math.max(verifyMs, trackedAt) : verifyMs;
+      long elapsed = now - refMs;
       long ping = AtbSpoofPipeline.getPlayerPingMs(c);
       long probeWait = Math.max(260L, ping + 150L);
       long maxWait = Math.max(980L, ping * 3L + 540L);
@@ -529,8 +524,7 @@ public final class AtbWorld {
       pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
       moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
       if (path.isEmpty() || pathIdx >= path.size()) {
-        boolean fallbackOk = loaded && !AtbEasyPlace.isStrictNoSpoof(t.expected()) && AtbMovement.canPlaceNow(c, p, t, easyPlace);
-        if (fallbackOk) {
+        if (loaded && AtbMovement.canPlaceNow(c, p, t, easyPlace)) {
           AtbMovement.releaseMoveKeys(c); enterAim(); return;
         }
         if (p.getBlockPos().getY() == t.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(t.pos()) <= 4.5) { peekMs = now; state = State.EDGE_PEEK; return; }
