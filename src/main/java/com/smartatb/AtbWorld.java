@@ -531,6 +531,15 @@ public final class AtbWorld {
         if (fallbackOk) {
           AtbMovement.releaseMoveKeys(c); enterAim(); return;
         }
+        if (!t.needsBreak() && !t.needsAdjust() && AtbEasyPlace.needsLookUp(t.expected())) {
+          AtbDiagnostics.warn("CAN_DUNG_DUOI",
+            bName(t) + " can dung thap hon 2 o (Y=" + (t.pos().getY() - 2) + ") de nhin len (server chan spoof).",
+            t.pos());
+          planner.defer(t.pos(), 20000L);
+          selectHoldUntilMs = now + 220L;
+          task = null; state = State.SELECT;
+          return;
+        }
         if (p.getBlockPos().getY() == t.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(t.pos()) <= 4.5) { peekMs = now; state = State.EDGE_PEEK; return; }
         AtbDiagnostics.warn("KHONG_DUONG", "Khong tim duoc cho dung dat: " + bName(t), t.pos());
         planner.defer(t.pos(), 8000L);
