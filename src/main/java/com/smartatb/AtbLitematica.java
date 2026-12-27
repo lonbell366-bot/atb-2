@@ -479,7 +479,7 @@ public final class AtbLitematica {
           Task t = new Task(pos, exp, adjust ? Phase.MAIN : classify(exp, act), needsBreak, adjust);
           boolean isDef = deferred.getOrDefault(pos, 0L) > now;
           boolean requireLegitHere = !t.needsBreak() && !t.needsAdjust()
-            && (AtbEasyPlace.isNoSpoofGate(exp) || AtbSpoofPipeline.prefersLegitStandSpot(exp));
+            && (AtbEasyPlace.isStrictNoSpoof(exp) || AtbSpoofPipeline.prefersLegitStandSpot(exp));
           boolean readyHere = requireLegitHere
             ? AtbMovement.isLegitNoSpoofNow(client, player, t, easyPlace)
             : AtbMovement.canPlaceNow(client, player, t, easyPlace);
