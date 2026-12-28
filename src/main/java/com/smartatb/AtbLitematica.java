@@ -297,8 +297,9 @@ public final class AtbLitematica {
       return (((long) x) << 32) | (z & 0xffffffffL);
     }
 
+    // Cho phep /order mua WATER_BUCKET tu dong khi het xo nuoc; chi bo qua LAVA_BUCKET va xo rong!
     public static boolean isBucketItem(Item item) {
-      return item == Items.WATER_BUCKET || item == Items.LAVA_BUCKET || item == Items.BUCKET;
+      return item == Items.LAVA_BUCKET || item == Items.BUCKET;
     }
 
     private void ensureLayerOccupancy(int y) {
@@ -446,11 +447,16 @@ public final class AtbLitematica {
         return Double.compare(minDist.getOrDefault(a, Double.MAX_VALUE), minDist.getOrDefault(b, Double.MAX_VALUE));
       });
 
+      int emptySlots = InvHelper.countEmptySlots(inv);
       Map<Item, Integer> missing = new LinkedHashMap<>();
       for (Item item : sorted) {
         if (onCooldown != null && onCooldown.test(item)) continue;
         int have = InvHelper.countItem(inv, item);
         int need = req.get(item) - have;
+        if (item == Items.WATER_BUCKET) {
+          int cap = Math.max(1, Math.min(8, emptySlots));
+          need = Math.min(need, cap);
+        }
         if (need > 0) missing.put(item, need);
       }
       return missing;
