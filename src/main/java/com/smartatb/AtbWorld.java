@@ -44,7 +44,7 @@ public final class AtbWorld {
     private LayerPlanner.Task task;
     private AtbEasyPlace.PlacementPlan plan;
     private List<BlockPos> path = List.of();
-    private int pathIdx = 0, aimRetry = 0, repath = 0, postRotTicks = 0, crouchTicks = 0, inPlaceRetry = 0, adjustClicks = 0;
+    private int pathIdx = 0, aimRetry = 0, repath = 0, peekRetry = 0, postRotTicks = 0, crouchTicks = 0, inPlaceRetry = 0, adjustClicks = 0;
     private long verifyMs = 0L, moveChkMs = 0L, peekMs = 0L, breakMs = 0L, adjustWaitMs = 0L, selectHoldUntilMs = 0L;
     private double lastX = 0, lastZ = 0;
     private String status = "Paused (Bam F10 de xay)";
@@ -126,6 +126,12 @@ public final class AtbWorld {
       return t != null && !t.needsBreak() && !t.needsAdjust() && AtbEasyPlace.isNoSpoofGate(t.expected());
     }
 
+    private boolean canStartEdgePeek(ClientPlayerEntity p, BlockPos targetPos) {
+      if (p == null || targetPos == null) return false;
+      return p.getBlockPos().getY() == targetPos.getY() + 1
+        && p.getBlockPos().getSquaredDistance(targetPos) <= 5.5;
+    }
+
     private void handleSelect(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (AtbSpoofPipeline.isCoolingDown() || now < selectHoldUntilMs) return;
       int y = planner.getCurrentY();
@@ -204,7 +210,8 @@ public final class AtbWorld {
         AtbMovement.releaseMoveKeys(c);
         if (loaded && AtbMovement.canPlaceNow(c, p, task, easyPlace)) {
           enterAim();
-        } else if (p.getBlockPos().getY() == task.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(task.pos()) <= 4.5) {
+        } else if (canStartEdgePeek(p, task.pos())) {
+          AtbMovement.setSneak(c, true);
           peekMs = now; state = State.EDGE_PEEK;
         } else if (repath < 2) {
           repath++;
@@ -222,6 +229,11 @@ public final class AtbWorld {
         double moved = Math.hypot(p.getX() - lastX, p.getZ() - lastZ);
         moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
         if (moved < 0.25) {
+          if (canStartEdgePeek(p, task.pos())) {
+            AtbMovement.releaseMoveKeys(c);
+            AtbMovement.setSneak(c, true);
+            peekMs = now; state = State.EDGE_PEEK; return;
+          }
           if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
           if (repath < 2) {
             repath++;
@@ -238,8 +250,18 @@ public final class AtbWorld {
 
     private void handleEdgePeek(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (task == null) { state = State.SELECT; return; }
-      if (AtbMovement.canPlaceNow(c, p, task, easyPlace)) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
-      if (now - peekMs > 1100L) { AtbMovement.releaseMoveKeys(c); failTask(task.pos()); return; }
+      AtbMovement.setSneak(c, true);
+      if (AtbMovement.canPlaceNow(c, p, task, easyPlace)) {
+        AtbMovement.releaseMoveKeys(c);
+        enterAim();
+        return;
+      }
+      if (now - peekMs > 2600L) {
+        AtbMovement.releaseMoveKeys(c);
+        AtbDiagnostics.warn("KHONG_MAT_TUA", "Khong thay mat tua cho " + bName(task), task.pos());
+        failTask(task.pos());
+        return;
+      }
       AtbMovement.sneakEdgePeek(c, task.pos(), rotator);
     }
     private void handleAiming(MinecraftClient c, ClientPlayerEntity p, long now) {
@@ -297,7 +319,11 @@ public final class AtbWorld {
 
       Optional<AtbEasyPlace.PlacementPlan> solved = easyPlace.solvePlacement(c.world, p, task.pos(), task.expected(), reach);
       if (solved.isEmpty()) {
-        if (p.getBlockPos().getY() == task.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(task.pos()) <= 4.5) { peekMs = now; state = State.EDGE_PEEK; return; }
+        if (canStartEdgePeek(p, task.pos()) && peekRetry < 2) {
+          peekRetry++;
+          AtbMovement.setSneak(c, true);
+          peekMs = now; state = State.EDGE_PEEK; return;
+        }
         AtbDiagnostics.warn("KHONG_MAT_TUA", "Khong thay mat tua cho " + bName(task), task.pos()); failTask(task.pos()); return;
       }
 
@@ -478,7 +504,7 @@ public final class AtbWorld {
     }
 
     private void startTask(MinecraftClient c, ClientPlayerEntity p, LayerPlanner.Task t, long now) {
-      task = t; plan = null; aimRetry = 0; repath = 0; postRotTicks = 0; crouchTicks = 0;
+      task = t; plan = null; aimRetry = 0; repath = 0; peekRetry = 0; postRotTicks = 0; crouchTicks = 0;
       inPlaceRetry = 0; adjustClicks = 0; lastActionFluid = false; ghostProbeSent = false;
       int rem = planner.countRemainingInCurrentLayer(c.world);
       BlockState cur = c.world.getBlockState(t.pos());
@@ -507,6 +533,14 @@ public final class AtbWorld {
       if (canActHere) {
         AtbMovement.releaseMoveKeys(c); enterAim(); return;
       }
+      if (loaded && !t.needsBreak() && !t.needsAdjust() && canStartEdgePeek(p, t.pos())
+        && p.getBlockPos().getSquaredDistance(t.pos()) <= 2.25) {
+        AtbMovement.releaseMoveKeys(c);
+        AtbMovement.setSneak(c, true);
+        peekMs = now;
+        state = State.EDGE_PEEK;
+        return;
+      }
       rotator.cancel();
       if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
       path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), t.pos(), t.expected(), t.needsBreak(), t.needsAdjust(), planner.getCurrentY(), wantLegit);
@@ -516,7 +550,10 @@ public final class AtbWorld {
         if (loaded && AtbMovement.canPlaceNow(c, p, t, easyPlace)) {
           AtbMovement.releaseMoveKeys(c); enterAim(); return;
         }
-        if (p.getBlockPos().getY() == t.pos().getY() + 1 && p.getBlockPos().getSquaredDistance(t.pos()) <= 4.5) { peekMs = now; state = State.EDGE_PEEK; return; }
+        if (canStartEdgePeek(p, t.pos())) {
+          AtbMovement.setSneak(c, true);
+          peekMs = now; state = State.EDGE_PEEK; return;
+        }
         AtbDiagnostics.warn("KHONG_DUONG", "Khong tim duoc cho dung dat: " + bName(t), t.pos());
         planner.defer(t.pos(), 8000L);
         selectHoldUntilMs = now + 220L;
