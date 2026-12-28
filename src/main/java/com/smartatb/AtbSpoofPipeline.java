@@ -12,7 +12,6 @@ import net.minecraft.entity.Entity;
 import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemPlacementContext;
 import net.minecraft.item.ItemStack;
-import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.state.property.Properties;
 import net.minecraft.state.property.Property;
 import net.minecraft.util.ActionResult;
@@ -40,6 +39,7 @@ public final class AtbSpoofPipeline {
 
   public enum ConfirmOutcome { NONE, CONFIRMED, REVERTED, MISMATCH }
 
+  private enum Stage { SEND_SPOOF, READY_PLACE }
   private enum OrientationProfile { NONE, HORIZONTAL_4, FULL_6, ORIENTATION_12, ROTATION_16, GENERIC_FALLBACK }
 
   private static final class PendingPlace {
@@ -52,6 +52,8 @@ public final class AtbSpoofPipeline {
     final boolean isFluid;
     final HumanDelay delay;
     final Runnable onFinished;
+    Stage stage = Stage.SEND_SPOOF;
+    int waitTicks = 0;
 
     PendingPlace(
       ClientPlayerEntity player, Hand hand, BlockHitResult hit, RotTarget rot,
@@ -105,7 +107,7 @@ public final class AtbSpoofPipeline {
 
   public static String getWireDebug() {
     if (Float.isNaN(lastPlacedWireYaw) || Float.isNaN(lastPlacedWirePitch)) return "";
-    return " [" + (lastPlaceUsedSpoof ? "P" : "R")
+    return " [" + (lastPlaceUsedSpoof ? "S" : "R")
       + " " + Math.round(MathHelper.wrapDegrees(lastPlacedWireYaw))
       + "," + Math.round(lastPlacedWirePitch) + "]";
   }
@@ -135,6 +137,17 @@ public final class AtbSpoofPipeline {
   public static void onWireRotationSent(float sentYaw, float sentPitch) {
     wireYaw = sentYaw;
     wirePitch = sentPitch;
+    PendingPlace p = pending;
+    if (p != null && p.stage == Stage.SEND_SPOOF && wireMatches(p.rot)) {
+      p.stage = Stage.READY_PLACE;
+      p.waitTicks = 0;
+    }
+  }
+
+  private static boolean wireMatches(RotTarget rot) {
+    if (rot == null || Float.isNaN(wireYaw) || Float.isNaN(wirePitch)) return false;
+    return Math.abs(MathHelper.wrapDegrees(wireYaw - rot.yaw())) < 1.5f
+      && Math.abs(wirePitch - rot.pitch()) < 1.5f;
   }
 
   public static boolean isWireAimedAtFace(ClientPlayerEntity player, BlockHitResult hit) {
@@ -217,85 +230,32 @@ public final class AtbSpoofPipeline {
     return referenceYaw + MathHelper.wrapDegrees(targetYaw - referenceYaw);
   }
 
+  public static RotTarget peekSpoofRotation() {
+    PendingPlace p = pending;
+    return (p != null && p.stage == Stage.SEND_SPOOF) ? p.rot : null;
+  }
+
+  public static void onMovementPacketSent(boolean verified, float sentYaw, float sentPitch) {
+    PendingPlace p = pending;
+    if (p == null) return;
+    if (!verified) {
+      if (++p.waitTicks > 4) pending = null;
+      return;
+    }
+    if (p.stage == Stage.SEND_SPOOF && wireMatches(p.rot)) {
+      p.stage = Stage.READY_PLACE;
+      p.waitTicks = 0;
+    }
+  }
+
   public static boolean placeWithInstantSpoof(
     MinecraftClient client, ClientPlayerEntity player, Hand hand, BlockHitResult hit,
     RotTarget rot, BlockPos targetPos, BlockState expectedState, boolean isFluid,
     HumanDelay delay, Runnable onFinished
   ) {
-    if (client == null || player == null || client.world == null || client.interactionManager == null
-      || client.getNetworkHandler() == null || hit == null || rot == null) {
-      return false;
-    }
-    if (!isFluid && targetPos != null && !client.world.getBlockState(targetPos).isReplaceable()) {
-      return false;
-    }
-
-    Entity ent = player;
-    float origYaw = player.getYaw(), origPitch = player.getPitch();
-    float origLastYaw = ent.lastYaw, origLastPitch = ent.lastPitch;
-    float origHead = player.headYaw, origLastHead = player.lastHeadYaw, origBody = player.bodyYaw;
-
-    double sens = client.options.getMouseSensitivity().getValue();
-    double f = sens * 0.6 + 0.2;
-    double gcd = Math.max(0.005, f * f * f * 1.2);
-
-    float dyaw = MathHelper.wrapDegrees(rot.yaw() - origYaw);
-    float dpitch = MathHelper.clamp(rot.pitch(), -89.4f, 89.4f) - origPitch;
-    float spoofYaw = origYaw + (float) (Math.round(dyaw / gcd) * gcd);
-    float spoofPitch = MathHelper.clamp(origPitch + (float) (Math.round(dpitch / gcd) * gcd), -89.4f, 89.4f);
-
-    boolean accepted = false;
-    replaying = true;
-    AtbEasyPlace.internalPlacing = true;
-    try {
-      syncSlot(client);
-
-      player.setYaw(spoofYaw);
-      player.setPitch(spoofPitch);
-      ent.lastYaw = spoofYaw;
-      ent.lastPitch = spoofPitch;
-      player.headYaw = spoofYaw;
-      player.lastHeadYaw = spoofYaw;
-      player.bodyYaw = spoofYaw;
-
-      client.getNetworkHandler().sendPacket(
-        new PlayerMoveC2SPacket.LookAndOnGround(spoofYaw, spoofPitch, player.isOnGround(), player.horizontalCollision)
-      );
-
-      if (targetPos != null && expectedState != null) {
-        trackPlacedBlock(targetPos, expectedState, isFluid);
-      }
-
-      ActionResult res = client.interactionManager.interactBlock(player, hand, hit);
-      if (isFluid && !res.isAccepted()) {
-        res = client.interactionManager.interactItem(player, hand);
-      }
-      accepted = res.isAccepted();
-      if (accepted) {
-        player.swingHand(hand);
-        cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 90L);
-      } else {
-        cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 160L);
-      }
-
-      client.getNetworkHandler().sendPacket(
-        new PlayerMoveC2SPacket.LookAndOnGround(origYaw, origPitch, player.isOnGround(), player.horizontalCollision)
-      );
-
-      if (delay != null) delay.markActed(HumanDelay.ActionType.PLACE_BLOCK);
-      if (onFinished != null) onFinished.run();
-    } finally {
-      player.setYaw(origYaw);
-      player.setPitch(origPitch);
-      ent.lastYaw = origLastYaw;
-      ent.lastPitch = origLastPitch;
-      player.headYaw = origHead;
-      player.lastHeadYaw = origLastHead;
-      player.bodyYaw = origBody;
-      AtbEasyPlace.internalPlacing = false;
-      replaying = false;
-    }
-    return accepted;
+    if (client == null || player == null || hit == null || rot == null) return false;
+    enqueue(player, hand, hit, rot, targetPos, expectedState, isFluid, delay, onFinished);
+    return true;
   }
 
   public static void enqueue(
@@ -309,16 +269,71 @@ public final class AtbSpoofPipeline {
   public static void onStartClientTick(MinecraftClient client) {
     PendingPlace p = pending;
     if (p == null) return;
-    pending = null;
     if (client.player == null || client.world == null || client.interactionManager == null
       || client.getNetworkHandler() == null || client.currentScreen != null
       || !client.player.isAlive() || p.player != client.player) {
+      pending = null;
       return;
     }
-    placeWithInstantSpoof(
-      client, client.player, p.hand, p.hit, p.rot,
-      p.targetPos, p.expectedState, p.isFluid, p.delay, p.onFinished
-    );
+
+    if (p.stage != Stage.READY_PLACE) {
+      if (++p.waitTicks > 6) pending = null;
+      return;
+    }
+
+    pending = null;
+    if (!p.isFluid && p.targetPos != null && !client.world.getBlockState(p.targetPos).isReplaceable()) {
+      return;
+    }
+
+    ClientPlayerEntity player = client.player;
+    Entity ent = player;
+    float origYaw = player.getYaw(), origPitch = player.getPitch();
+    float origLastYaw = ent.lastYaw, origLastPitch = ent.lastPitch;
+    float origHead = player.headYaw, origLastHead = player.lastHeadYaw, origBody = player.bodyYaw;
+
+    replaying = true;
+    AtbEasyPlace.internalPlacing = true;
+    try {
+      syncSlot(client);
+
+      float sy = Float.isNaN(wireYaw) ? alignYawNear(origYaw, p.rot.yaw()) : wireYaw;
+      float sp = Float.isNaN(wirePitch) ? MathHelper.clamp(p.rot.pitch(), -89.4f, 89.4f) : wirePitch;
+      player.setYaw(sy);
+      player.setPitch(sp);
+      ent.lastYaw = sy;
+      ent.lastPitch = sp;
+      player.headYaw = sy;
+      player.lastHeadYaw = sy;
+      player.bodyYaw = sy;
+
+      if (p.targetPos != null && p.expectedState != null) {
+        trackPlacedBlock(p.targetPos, p.expectedState, p.isFluid);
+      }
+
+      ActionResult res = client.interactionManager.interactBlock(player, p.hand, p.hit);
+      if (p.isFluid && !res.isAccepted()) {
+        res = client.interactionManager.interactItem(player, p.hand);
+      }
+      if (res.isAccepted()) {
+        player.swingHand(p.hand);
+        cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 90L);
+      } else {
+        cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 160L);
+      }
+      if (p.delay != null) p.delay.markActed(HumanDelay.ActionType.PLACE_BLOCK);
+      if (p.onFinished != null) p.onFinished.run();
+    } finally {
+      player.setYaw(origYaw);
+      player.setPitch(origPitch);
+      ent.lastYaw = origLastYaw;
+      ent.lastPitch = origLastPitch;
+      player.headYaw = origHead;
+      player.lastHeadYaw = origLastHead;
+      player.bodyYaw = origBody;
+      AtbEasyPlace.internalPlacing = false;
+      replaying = false;
+    }
   }
   public static BlockState simulate(
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, float testYaw, float testPitch
