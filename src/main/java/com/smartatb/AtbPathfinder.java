@@ -30,20 +30,20 @@ public final class AtbPathfinder {
 
     if (start.getY() >= buildLayerY + 1) {
       List<BlockPos> onTop = search(world, player, start, target, expected, needsBreak, needsAdjust, reach,
-        buildLayerY + 1, buildLayerY, false, strictLegit, true, false, 3000);
+        buildLayerY + 1, buildLayerY, false, strictLegit, true, false, 4500);
       if (!onTop.isEmpty()) return onTop;
     }
 
     List<BlockPos> dryPath = search(world, player, start, target, expected, needsBreak, needsAdjust, reach,
-      flexMinY, buildLayerY, false, strictLegit, true, false, 5500);
+      flexMinY, buildLayerY, false, strictLegit, true, false, 8000);
     if (!dryPath.isEmpty()) return dryPath;
 
     List<BlockPos> anyPath = search(world, player, start, target, expected, needsBreak, needsAdjust, reach,
-      flexMinY, buildLayerY, false, onlyLegitGate, true, true, 9000);
+      flexMinY, buildLayerY, false, onlyLegitGate, true, true, 12000);
     if (!anyPath.isEmpty()) return anyPath;
 
     return search(world, player, start, target, expected, needsBreak, needsAdjust, reach,
-      flexMinY, buildLayerY, true, false, true, true, 9000);
+      flexMinY, buildLayerY, true, false, true, true, 12000);
   }
 
   private List<BlockPos> search(
@@ -55,7 +55,7 @@ public final class AtbPathfinder {
     PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::f));
     Map<BlockPos, Double> bestG = new HashMap<>();
     double startDist = Math.sqrt(start.getSquaredDistance(target));
-    Node startNode = new Node(start, 0.0, startDist * 1.15, null);
+    Node startNode = new Node(start, 0.0, startDist * 1.12, null);
     open.add(startNode);
     bestG.put(start, 0.0);
 
@@ -98,18 +98,19 @@ public final class AtbPathfinder {
         if (nxt.equals(target) || nxt.up().equals(target)) continue;
         double stepDist = Math.sqrt(cur.pos.getSquaredDistance(nxt));
         double stepCost = stepDist;
-        if (stepDist > 1.6) stepCost += 4.0;
-        if (nxt.getY() < cur.pos.getY()) stepCost += 1.8;
-        if (nxt.getY() < buildLayerY + 1) stepCost += 1.2;
-        if (nxt.getY() > cur.pos.getY()) stepCost += 0.55;
-        if (hasFluid(world, nxt)) stepCost += 6.5;
+        boolean nxtWet = hasFluid(world, nxt);
+        if (stepDist > 1.6) stepCost += 3.6;
+        if (nxt.getY() < cur.pos.getY()) stepCost += 1.6;
+        if (nxt.getY() < buildLayerY + 1) stepCost += 1.1;
+        if (nxt.getY() > cur.pos.getY()) stepCost += (curInFluid && !nxtWet) ? 0.15 : 0.45;
+        if (nxtWet) stepCost += curInFluid ? 2.5 : 10.0;
         if (isSlipperyIce(world, nxt.down())) stepCost += 2.2;
-        if (isEdgeExposed(world, nxt)) stepCost += 0.30;
+        if (isEdgeExposed(world, nxt)) stepCost += 0.25;
 
         double ng = cur.g + stepCost;
         if (ng < bestG.getOrDefault(nxt, Double.MAX_VALUE)) {
           bestG.put(nxt, ng);
-          double h = Math.sqrt(nxt.getSquaredDistance(target)) * 1.15;
+          double h = Math.sqrt(nxt.getSquaredDistance(target)) * 1.12;
           open.add(new Node(nxt, ng, ng + h, cur));
         }
       }
@@ -125,6 +126,33 @@ public final class AtbPathfinder {
       }
     }
     return List.of();
+  }
+
+  public static boolean hasSafeDryLine(ClientWorld world, double x1, double z1, double x2, double z2, int y) {
+    if (world == null) return false;
+    double dx = x2 - x1, dz = z2 - z1, dist = Math.hypot(dx, dz);
+    if (dist < 0.05) return true;
+    int samples = Math.max(3, (int) Math.ceil(dist * 3.5));
+    double px = -dz / dist * 0.34, pz = dx / dist * 0.34;
+    for (int s = 1; s <= samples; s++) {
+      double t = (double) s / samples;
+      double x = x1 + dx * t, z = z1 + dz * t;
+      if (!isDrySafeStand(world, BlockPos.ofFloored(x, y, z))) return false;
+      if (!isDrySafeStand(world, BlockPos.ofFloored(x + px, y, z + pz))) return false;
+      if (!isDrySafeStand(world, BlockPos.ofFloored(x - px, y, z - pz))) return false;
+    }
+    return true;
+  }
+
+  private static boolean isDrySafeStand(ClientWorld w, BlockPos feet) {
+    BlockState fl = w.getBlockState(feet.down());
+    if (fl.isAir() || fl.getCollisionShape(w, feet.down()).isEmpty()) return false;
+    if (fl.isOf(Blocks.LAVA) || fl.isOf(Blocks.MAGMA_BLOCK) || fl.isOf(Blocks.CACTUS) || fl.isOf(Blocks.CAMPFIRE)) return false;
+    if (!w.getBlockState(feet).getFluidState().isEmpty()) return false;
+    return w.getBlockState(feet).getCollisionShape(w, feet).isEmpty()
+      && w.getBlockState(feet.up()).getCollisionShape(w, feet.up()).isEmpty()
+      && !w.getBlockState(feet).isOf(Blocks.LAVA)
+      && !w.getBlockState(feet.up()).isOf(Blocks.LAVA);
   }
 
   private boolean isEdgeExposed(ClientWorld w, BlockPos feet) {
@@ -144,31 +172,19 @@ public final class AtbPathfinder {
         continue;
       }
       int farthest = i + 1;
-      int maxLook = Math.min(raw.size() - 1, i + 6);
+      int maxLook = Math.min(raw.size() - 1, i + 8);
       for (int j = maxLook; j > i + 1; j--) {
         if (j + 1 < raw.size() && raw.get(j).getSquaredDistance(raw.get(j + 1)) > 2.5) continue;
-        if (hasSafeFlatLine(world, raw.get(i), raw.get(j))) { farthest = j; break; }
+        BlockPos a = raw.get(i), b = raw.get(j);
+        if (a.getY() == b.getY() && hasSafeDryLine(world, a.getX() + 0.5, a.getZ() + 0.5, b.getX() + 0.5, b.getZ() + 0.5, a.getY())) {
+          farthest = j;
+          break;
+        }
       }
       out.add(raw.get(farthest));
       i = farthest;
     }
     return out;
-  }
-
-  private boolean hasSafeFlatLine(ClientWorld world, BlockPos a, BlockPos b) {
-    if (a.getY() != b.getY()) return false;
-    double dx = b.getX() - a.getX(), dz = b.getZ() - a.getZ(), dist = Math.hypot(dx, dz);
-    if (dist < 0.01) return true;
-    int samples = Math.max(3, (int) Math.ceil(dist * 3.5));
-    for (int s = 1; s < samples; s++) {
-      double t = (double) s / samples;
-      double x = a.getX() + 0.5 + dx * t, z = a.getZ() + 0.5 + dz * t;
-      double px = -dz / dist * 0.34, pz = dx / dist * 0.34;
-      if (!canStandDry(world, BlockPos.ofFloored(x, a.getY(), z))) return false;
-      if (!canStandDry(world, BlockPos.ofFloored(x + px, a.getY(), z + pz))) return false;
-      if (!canStandDry(world, BlockPos.ofFloored(x - px, a.getY(), z - pz))) return false;
-    }
-    return true;
   }
 
   private List<BlockPos> rebuild(Node end) {
