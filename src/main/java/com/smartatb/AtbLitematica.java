@@ -117,6 +117,86 @@ public final class AtbLitematica {
     return def;
   }
 
+  public static boolean tryAdvanceSingleLayer(MinecraftClient client, int nextY) {
+    World schemWorld = getSchematicWorld();
+    if (schemWorld == null || client == null || client.player == null) return false;
+    LayerFilter f = readLitematicaLayerFilter();
+    if (!f.active() || !"SINGLE_LAYER".equals(f.mode()) || !"Y".equalsIgnoreCase(f.axis()) || f.rangeObj() == null) {
+      return false;
+    }
+
+    int foundY = findNextLayerYWithBlocks(schemWorld, client, nextY);
+    if (foundY == Integer.MIN_VALUE) return false;
+
+    try {
+      f.rangeObj().getClass().getMethod("setLayerSingle", int.class).invoke(f.rangeObj(), foundY);
+      return true;
+    } catch (Throwable ignored) {
+      try {
+        f.rangeObj().getClass().getMethod("moveLayer", int.class).invoke(f.rangeObj(), foundY - f.singleVal());
+        return true;
+      } catch (Throwable ignored2) {
+        return false;
+      }
+    }
+  }
+
+  private static int findNextLayerYWithBlocks(World schemWorld, MinecraftClient client, int startY) {
+    int bestY = Integer.MAX_VALUE;
+    try {
+      Class<?> dm = Class.forName("fi.dy.masa.litematica.data.DataManager");
+      Object pm = dm.getMethod("getSchematicPlacementManager").invoke(null);
+      Object allObj = pm.getClass().getMethod("getAllSchematicsPlacements").invoke(pm);
+      if (allObj instanceof Collection<?> placements) {
+        for (Object p : placements) {
+          boolean enabled = true;
+          try { enabled = Boolean.TRUE.equals(p.getClass().getMethod("isEnabled").invoke(p)); } catch (Throwable ignored) {}
+          if (!enabled) continue;
+          Object boxesObj = null;
+          for (String mName : new String[]{"getAllSubRegionBoxes", "getSubRegionBoxes"}) {
+            try { boxesObj = p.getClass().getMethod(mName).invoke(p); break; } catch (Throwable ignored) {}
+          }
+          Collection<?> boxes = (boxesObj instanceof Map<?, ?> mp) ? mp.values()
+            : (boxesObj instanceof Collection<?> col ? col : List.of());
+          for (Object box : boxes) {
+            int y = findFirstNonAirYInBox(schemWorld, box, startY, bestY - 1);
+            if (y != Integer.MIN_VALUE && y < bestY) bestY = y;
+          }
+          if (boxes.isEmpty()) {
+            try {
+              Object enc = p.getClass().getMethod("getEnclosingBox").invoke(p);
+              int y = findFirstNonAirYInBox(schemWorld, enc, startY, bestY - 1);
+              if (y != Integer.MIN_VALUE && y < bestY) bestY = y;
+            } catch (Throwable ignored) {}
+          }
+        }
+      }
+    } catch (Throwable ignored) {}
+    return bestY == Integer.MAX_VALUE ? Integer.MIN_VALUE : bestY;
+  }
+
+  private static int findFirstNonAirYInBox(World w, Object box, int minY, int maxAllowedY) {
+    if (box == null) return Integer.MIN_VALUE;
+    BlockPos p1 = tryPos(box, "getPos1", "pos1"), p2 = tryPos(box, "getPos2", "pos2");
+    if (p1 == null || p2 == null) return Integer.MIN_VALUE;
+    int x1 = Math.min(p1.getX(), p2.getX()), x2 = Math.max(p1.getX(), p2.getX());
+    int y1 = Math.max(minY, Math.min(p1.getY(), p2.getY()));
+    int y2 = Math.min(maxAllowedY, Math.max(p1.getY(), p2.getY()));
+    int z1 = Math.min(p1.getZ(), p2.getZ()), z2 = Math.max(p1.getZ(), p2.getZ());
+    if (y1 > y2 || (long) (x2 - x1 + 1) * (z2 - z1 + 1) > 250_000L) return Integer.MIN_VALUE;
+
+    BlockPos.Mutable m = new BlockPos.Mutable();
+    for (int y = y1; y <= y2; y++) {
+      for (int x = x1; x <= x2; x++) {
+        for (int z = z1; z <= z2; z++) {
+          m.set(x, y, z);
+          if (!w.getBlockState(m).isAir()) return y;
+        }
+      }
+    }
+    return Integer.MIN_VALUE;
+  }
+
   public static Optional<SyncedSchematic> readActiveSchematic(MinecraftClient client) {
     World schemWorld = getSchematicWorld();
     if (schemWorld == null || client.player == null) return Optional.empty();
@@ -258,11 +338,12 @@ public final class AtbLitematica {
     private String loadedName = "Chua load";
     private BlockPos lastDonePos = null;
     private BlockState lastDoneState = null;
+    private int lastSweepDx = 0, lastSweepDz = 0;
 
     public void load(String name, Map<BlockPos, BlockState> blocks) {
       layers.clear(); map.clear(); failCounts.clear(); deferred.clear();
       layerCoarseOcc.clear(); layerExactXZ.clear(); occBuiltY = Integer.MIN_VALUE;
-      lastDonePos = null; lastDoneState = null;
+      lastDonePos = null; lastDoneState = null; lastSweepDx = 0; lastSweepDz = 0;
       map.putAll(blocks); loadedName = name;
       for (BlockPos p : blocks.keySet()) {
         layers.computeIfAbsent(p.getY(), k -> new PosList()).add(p);
@@ -277,9 +358,25 @@ public final class AtbLitematica {
     public String getLoadedName() { return loadedName; }
     public BlockState getExpected(BlockPos pos) { return map.get(pos); }
 
+    public boolean isAllFinished(ClientWorld world) {
+      if (map.isEmpty() || world == null) return false;
+      if (currentY > maxY) return true;
+      for (var e : map.entrySet()) {
+        BlockPos k = e.getKey();
+        if (!world.isChunkLoaded(k.getX() >> 4, k.getZ() >> 4)) return false;
+        if (!isMatch(world.getBlockState(k), e.getValue())) return false;
+      }
+      return true;
+    }
+
     public void recordSuccess(BlockPos pos, BlockState state) {
       failCounts.remove(pos);
       deferred.remove(pos);
+      if (lastDonePos != null && lastDonePos.getY() == pos.getY()) {
+        int dx = Integer.compare(pos.getX(), lastDonePos.getX());
+        int dz = Integer.compare(pos.getZ(), lastDonePos.getZ());
+        if (dx != 0 || dz != 0) { lastSweepDx = dx; lastSweepDz = dz; }
+      }
       lastDonePos = pos;
       lastDoneState = state;
     }
@@ -297,7 +394,6 @@ public final class AtbLitematica {
       return (((long) x) << 32) | (z & 0xffffffffL);
     }
 
-    // Cho phep /order mua WATER_BUCKET tu dong khi het xo nuoc; chi bo qua LAVA_BUCKET va xo rong!
     public static boolean isBucketItem(Item item) {
       return item == Items.LAVA_BUCKET || item == Items.BUCKET;
     }
@@ -373,15 +469,7 @@ public final class AtbLitematica {
 
     public static boolean needsAdjustAction(BlockState actual, BlockState expected) {
       if (actual == null || expected == null || actual.getBlock() != expected.getBlock()) return false;
-      if (!AtbSpoofPipeline.matchesOrientation(actual, expected)) return false;
-      if (expected.contains(Properties.DELAY) && actual.contains(Properties.DELAY)
-        && !actual.get(Properties.DELAY).equals(expected.get(Properties.DELAY))) {
-        return true;
-      }
-      return expected.contains(Properties.COMPARATOR_MODE) && actual.contains(Properties.COMPARATOR_MODE)
-        && actual.get(Properties.COMPARATOR_MODE) != expected.get(Properties.COMPARATOR_MODE);
-    }
-    public Item findPriorityMissingItem(
+      if (!AtbSpoofPipeline.matchesOrientation(actual, expected)) r    public Item findPriorityMissingItem(
       ClientWorld world, BlockPos playerPos, PlayerInventory inv, Predicate<Item> onCooldown
     ) {
       int activePrio = 99;
@@ -482,23 +570,34 @@ public final class AtbLitematica {
       if (t.needsAdjust && close) score -= 14.0;
       if (close && AtbMovement.isLegitNoSpoofNow(client, player, t, easyPlace)) score -= 2.0;
 
+      Item reqItem = getRequiredItem(t.expected, client.world.getBlockState(t.pos));
+      if (!t.needsBreak && !t.needsAdjust && reqItem != Items.AIR && player.getMainHandStack().isOf(reqItem)) {
+        score -= 2.4;
+      }
+
       BlockPos ref = (lastDonePos != null && lastDonePos.getY() == layerY) ? lastDonePos : playerPos;
       if (lastDonePos != null && lastDonePos.getY() == layerY) {
-        int man = Math.abs(t.pos.getX() - lastDonePos.getX()) + Math.abs(t.pos.getZ() - lastDonePos.getZ());
-        if (man <= 1) score -= 3.0;
-        else if (man <= 2) score -= 1.5;
+        int dx = t.pos.getX() - lastDonePos.getX();
+        int dz = t.pos.getZ() - lastDonePos.getZ();
+        int man = Math.abs(dx) + Math.abs(dz);
+        if (man <= 1) score -= 4.0;
+        else if (man <= 2) score -= 2.0;
+        if (man <= 4 && (lastSweepDx != 0 || lastSweepDz != 0)) {
+          int dot = Integer.compare(dx, 0) * lastSweepDx + Integer.compare(dz, 0) * lastSweepDz;
+          if (dot > 0) score -= 3.2;
+        }
       }
       if (lastDoneState != null) {
         if (AtbSpoofPipeline.matchesOrientation(t.expected, lastDoneState)) {
           score -= 3.5;
         } else if (t.expected.getBlock() == lastDoneState.getBlock()) {
-          score -= 0.8;
+          score -= 1.0;
         }
       }
 
       if (!close) {
-        if (localDensity(t.pos, layerY) <= 3) score += 18.0;
-        if (!isSameWing(ref, t.pos, layerY)) score += 75.0;
+        if (localDensity(t.pos, layerY) <= 3) score += 16.0;
+        if (!isSameWing(ref, t.pos, layerY)) score += 65.0;
       }
       return score;
     }
@@ -594,7 +693,7 @@ public final class AtbLitematica {
         if (!unfinished) {
           if (y == currentY) {
             failCounts.clear(); deferred.clear();
-            lastDonePos = null; lastDoneState = null;
+            lastDonePos = null; lastDoneState = null; lastSweepDx = 0; lastSweepDz = 0;
             Integer nextKey = layers.higherKey(currentY);
             if (nextKey == null) { currentY = maxY + 1; break; }
             currentY = nextKey;
