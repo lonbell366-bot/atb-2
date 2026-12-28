@@ -172,7 +172,27 @@ public final class AtbWorld {
           selectHoldUntilMs = now + 1200L;
           return;
         }
-        status = "Hoan thanh / Cho xo nuoc Y=" + planner.getCurrentY();
+
+        if (planner.isAllFinished(c.world)) {
+          int prevMaxY = planner.getMaxY();
+          if (AtbLitematica.tryAdvanceSingleLayer(c, prevMaxY + 1) && syncFromLitematicaNow(c)) {
+            AtbDiagnostics.recordPlaced();
+            int newY = planner.getCurrentY();
+            status = "Tu len tang Y=" + newY + "...";
+            p.sendMessage(Text.literal("§a[SmartATB] Xong tang Y=" + prevMaxY + " -> Tu dong len tang Y=" + newY), false);
+            selectHoldUntilMs = now + 250L;
+            return;
+          }
+          running = false;
+          task = null; plan = null;
+          state = State.IDLE;
+          status = "Hoan thanh 100%!";
+          AtbDiagnostics.info("DONE_ALL", "Da xay xong 100% schematic!", p.getBlockPos());
+          p.sendMessage(Text.literal("§a[SmartATB] Da xay xong 100% schematic!"), false);
+          return;
+        }
+
+        status = "Cho vat lieu / tai chunk Y=" + planner.getCurrentY();
         selectHoldUntilMs = now + 800L;
         return;
       }
@@ -213,7 +233,7 @@ public final class AtbWorld {
         } else if (canStartEdgePeek(p, task.pos())) {
           AtbMovement.setSneak(c, true);
           peekMs = now; state = State.EDGE_PEEK;
-        } else if (repath < 2) {
+        } else if (repath < 3) {
           repath++;
           path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), task.pos(), task.expected(), task.needsBreak(), task.needsAdjust(), planner.getCurrentY(), wantLegit);
           pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
@@ -225,17 +245,18 @@ public final class AtbWorld {
         return;
       }
 
-      if (now - moveChkMs > 1800L) {
+      if (now - moveChkMs > 850L) {
         double moved = Math.hypot(p.getX() - lastX, p.getZ() - lastZ);
         moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
-        if (moved < 0.25) {
+        if (moved < 0.22) {
           if (canStartEdgePeek(p, task.pos())) {
             AtbMovement.releaseMoveKeys(c);
             AtbMovement.setSneak(c, true);
             peekMs = now; state = State.EDGE_PEEK; return;
           }
           if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
-          if (repath < 2) {
+          AtbMovement.triggerCornerUnstuck();
+          if (repath < 3) {
             repath++;
             path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), task.pos(), task.expected(), task.needsBreak(), task.needsAdjust(), planner.getCurrentY(), wantLegit);
             pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
@@ -393,7 +414,7 @@ public final class AtbWorld {
       }
 
       BlockState act = c.world.getBlockState(task.pos());
-      int needSettleTicks = !act.getFluidState().isEmpty() ? 3 : 2;
+      int needSettleTicks = (!act.getFluidState().isEmpty() || plan.isFluidPlace()) ? 3 : 2;
       if (++postRotTicks < needSettleTicks) return;
       if (!AtbSpoofPipeline.isWireSyncedWithPlayer(p) && postRotTicks < needSettleTicks + 4) return;
       if (!delay.canAct(HumanDelay.ActionType.PLACE_BLOCK)) return;
