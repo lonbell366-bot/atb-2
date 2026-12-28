@@ -40,9 +40,8 @@ public final class AtbEasyPlace {
   private static BuildEngine activeEngine = null;
 
   private static final double[][] UV_FULL = {
-    {0.50, 0.88}, {0.50, 0.78}, {0.50, 0.70}, {0.50, 0.50},
-    {0.70, 0.74}, {0.30, 0.74}, {0.70, 0.50},
-    {0.30, 0.50}, {0.50, 0.30}, {0.68, 0.32}, {0.32, 0.32}
+    {0.50, 0.50}, {0.50, 0.72}, {0.50, 0.35}, {0.50, 0.86}, {0.50, 0.22},
+    {0.70, 0.50}, {0.30, 0.50}, {0.70, 0.74}, {0.30, 0.74}, {0.68, 0.30}, {0.32, 0.30}
   };
   private static final double[][] UV_FLOOR_UP = {
     {0.50, 0.50}, {0.22, 0.50}, {0.78, 0.50}, {0.50, 0.22}, {0.50, 0.78},
@@ -315,6 +314,38 @@ public final class AtbEasyPlace {
     Boolean upper = resolveUpperHalf(expected);
     int bestQuality = 0;
 
+    if (standFeet.getY() == targetPos.getY() + 1) {
+      int dx = targetPos.getX() - standFeet.getX();
+      int dz = targetPos.getZ() - standFeet.getZ();
+      if (Math.abs(dx) + Math.abs(dz) == 1) {
+        BlockPos under = standFeet.down();
+        Direction face = Direction.fromVector(dx, 0, dz, null);
+        if (face != null && isSolidSupport(world, under) && getAllowedSupportNeighbors(expected).contains(face.getOpposite())) {
+          Vec3d peekEye = new Vec3d(
+            standFeet.getX() + 0.5 + dx * 0.78,
+            standFeet.getY() + 1.27,
+            standFeet.getZ() + 0.5 + dz * 0.78
+          );
+          double vTest = (upper == null) ? 0.45 : (upper ? 0.76 : 0.24);
+          Vec3d pt = LegitRotator.facePoint(under, face, 0.50, vTest);
+          if (peekEye.squaredDistanceTo(pt) <= effReach * effReach
+            && hitsExactFace(world, player, peekEye, pt, under, face, effReach)) {
+            if (!needsDir) return 2;
+            if (!testStack.isEmpty()) {
+              BlockHitResult fakeHit = new BlockHitResult(pt, face, under, false);
+              float yaw = lookYaw(peekEye, pt), pitch = lookPitch(peekEye, pt);
+              if (AtbSpoofPipeline.isAngleRobust(player, Hand.MAIN_HAND, testStack, fakeHit, expected, yaw, pitch, gateOnly ? 4.0f : 3.0f)) {
+                return 2;
+              }
+            }
+            if (!gateOnly && Config.get().allowSpoofFacing) {
+              return 2;
+            }
+          }
+        }
+      }
+    }
+
     for (Direction nDir : getAllowedSupportNeighbors(expected)) {
       BlockPos sup = targetPos.offset(nDir);
       if (!isSolidSupport(world, sup)) continue;
@@ -324,7 +355,7 @@ public final class AtbEasyPlace {
 
       double[][] uvSamples = (face == Direction.UP || face == Direction.DOWN)
         ? UV_FLOOR_UP
-        : (upper == null ? new double[][]{{0.50, 0.88}, {0.50, 0.72}, {0.50, 0.50}} : (upper ? UV_TOP : UV_BOT));
+        : (upper == null ? new double[][]{{0.50, 0.50}, {0.50, 0.72}, {0.50, 0.35}} : (upper ? UV_TOP : UV_BOT));
 
       for (double[] uv : uvSamples) {
         Vec3d pt = LegitRotator.facePoint(sup, face, uv[0], uv[1]);
@@ -356,6 +387,13 @@ public final class AtbEasyPlace {
   public Optional<PlacementPlan> solvePlacement(
     ClientWorld world, ClientPlayerEntity player, BlockPos targetPos, BlockState expected, double maxReach
   ) {
+    return solvePlacementInternal(world, player, targetPos, expected, maxReach, false);
+  }
+
+  private Optional<PlacementPlan> solvePlacementInternal(
+    ClientWorld world, ClientPlayerEntity player, BlockPos targetPos, BlockState expected,
+    double maxReach, boolean allowHiddenEdgeFallback
+  ) {
     Vec3d eye = effectivePlaceEye(player);
     BlockState existing = world.getBlockState(targetPos);
 
@@ -363,7 +401,7 @@ public final class AtbEasyPlace {
       return solveFluidPlacement(world, player, eye, targetPos, existing, expected, Math.min(maxReach, 3.85));
     }
 
-    if (player.getBoundingBox().expand(0.03, 0.0, 0.03).intersects(new Box(targetPos))) {
+    if (player.getBoundingBox().expand(0.02, 0.0, 0.02).intersects(new Box(targetPos).contract(0.0, 0.06, 0.0))) {
       return Optional.empty();
     }
 
@@ -435,6 +473,23 @@ public final class AtbEasyPlace {
         }
       }
     }
+
+    if (bestPlan == null && allowHiddenEdgeFallback) {
+      for (Direction nDir : getAllowedSupportNeighbors(expected)) {
+        BlockPos sup = targetPos.offset(nDir);
+        if (!isSolidSupport(world, sup)) continue;
+        Direction face = nDir.getOpposite();
+        if (upper != null && (face == Direction.UP || face == Direction.DOWN)
+          && !((face == Direction.DOWN && upper) || (face == Direction.UP && !upper))) continue;
+        double v = (upper == null) ? 0.50 : (upper ? 0.76 : 0.24);
+        Vec3d pt = LegitRotator.facePoint(sup, face, 0.50, v);
+        if (eye.squaredDistanceTo(pt) > effReach * effReach) continue;
+        boolean interactive = isInteractiveBlock(world, sup);
+        boolean mustSneak = Config.get().sneakBeforePlace || interactive;
+        return Optional.of(new PlacementPlan(targetPos, sup, face, pt, mustSneak, false, needsDir));
+      }
+    }
+
     return Optional.ofNullable(bestPlan);
   }
 
@@ -511,7 +566,9 @@ public final class AtbEasyPlace {
     Item needed = LayerPlanner.getRequiredItem(expected, client.world.getBlockState(targetPos));
     if (needed == Items.AIR) { clearManualLock(); return false; }
 
-    Optional<PlacementPlan> opt = solvePlacement(client.world, client.player, targetPos, expected, Math.max(4.15, Config.get().maxPlaceReach));
+    Optional<PlacementPlan> opt = solvePlacementInternal(
+      client.world, client.player, targetPos, expected, Math.max(4.15, Config.get().maxPlaceReach), true
+    );
     if (opt.isEmpty()) { clearManualLock(); return false; }
     PlacementPlan plan = opt.get();
 
