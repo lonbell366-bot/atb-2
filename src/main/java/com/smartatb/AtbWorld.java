@@ -18,11 +18,9 @@ import net.minecraft.text.Text;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 public final class AtbWorld {
 
@@ -40,7 +38,6 @@ public final class AtbWorld {
     private final AutoSellBuckets sellBuckets = new AutoSellBuckets();
     private final AutoEat autoEat = new AutoEat();
     private final InvPull invPull = new InvPull();
-    private final Set<BlockPos> forceLegitPositions = new HashSet<>();
 
     private State state = State.IDLE;
     private boolean running = false, lastActionFluid = false, ghostProbeSent = false;
@@ -60,7 +57,6 @@ public final class AtbWorld {
       if (scOpt.isEmpty()) { AtbDiagnostics.warn("NO_LITEMATICA", "Khong thay schematic dang bat.", null); return false; }
       AtbLitematica.SyncedSchematic sc = scOpt.get();
       planner.load(sc.displayName(), sc.worldBlocks());
-      forceLegitPositions.clear();
       AtbDiagnostics.info("LOAD_OK", "Da quet: " + sc.displayName() + " (" + sc.worldBlocks().size() + " blocks)", null);
       if (client.player != null) client.player.sendMessage(Text.literal("§a[SmartATB] Da quet: §f" + sc.displayName() + " (" + sc.worldBlocks().size() + " blocks)"), false);
       return true;
@@ -69,7 +65,6 @@ public final class AtbWorld {
     public void setRunning(boolean run, MinecraftClient client) {
       if (!run) {
         running = false; task = null; plan = null; selectHoldUntilMs = 0L;
-        forceLegitPositions.clear();
         invPull.abort(client); orderRestock.abort(client); sellBuckets.abort(client); autoEat.stopEating(client);
         AtbMovement.stopMove(client, true); rotator.cancel(); AtbSpoofPipeline.reset();
         AtbMovement.cancelBreakingClean(client);
@@ -82,7 +77,6 @@ public final class AtbWorld {
         return;
       }
       running = true; task = null; plan = null; selectHoldUntilMs = 0L;
-      forceLegitPositions.clear();
       AtbSpoofPipeline.reset(); AtbMovement.cancelBreakingClean(client);
       AtbDiagnostics.onSessionStart();
       state = State.SELECT; status = "Dang xay...";
@@ -129,9 +123,7 @@ public final class AtbWorld {
     }
 
     private boolean wantsLegitStand(LayerPlanner.Task t) {
-      if (t == null || t.needsBreak() || t.needsAdjust() || AtbEasyPlace.needsLookUp(t.expected())) return false;
-      return forceLegitPositions.contains(t.pos())
-        || AtbSpoofPipeline.prefersLegitStandSpot(t.expected());
+      return t != null && !t.needsBreak() && !t.needsAdjust() && AtbEasyPlace.isNoSpoofGate(t.expected());
     }
 
     private void handleSelect(MinecraftClient c, ClientPlayerEntity p, long now) {
@@ -433,14 +425,11 @@ public final class AtbWorld {
         AtbSpoofPipeline.clearTracking();
         AtbDiagnostics.warn("SAI_HUONG", bName(task) + " -> " + (srv != null ? AtbMovement.describeState(srv) : "?")
           + " != " + AtbMovement.describeState(task.expected()) + wDbg, task.pos());
-        if (!AtbEasyPlace.needsLookUp(task.expected())) {
-          forceLegitPositions.add(task.pos().toImmutable());
-        }
         if (inPlaceRetry < 2) {
           inPlaceRetry++;
           task = new LayerPlanner.Task(task.pos(), task.expected(), task.phase(), true, false);
           plan = null; aimRetry = 0;
-          status = "Dap sua & chon goc chuan -> " + bName(task);
+          status = "Dap sua -> " + bName(task);
           enterAim();
           return;
         }
@@ -541,7 +530,6 @@ public final class AtbWorld {
     private void doneTask() {
       BlockPos fin = task.pos();
       BlockState exp = task.expected();
-      forceLegitPositions.remove(fin);
       AtbDiagnostics.recordPlaced();
       planner.recordSuccess(fin, exp);
       task = null; plan = null;
