@@ -123,6 +123,11 @@ public final class AtbEasyPlace {
       || b instanceof BellBlock || b instanceof LecternBlock;
   }
 
+  private static boolean wouldAbsorbWater(ClientWorld world, BlockPos pos) {
+    BlockState s = world.getBlockState(pos);
+    return s.contains(Properties.WATERLOGGED) && !s.get(Properties.WATERLOGGED);
+  }
+
   public static boolean onBeforeInteractBlock(
     ClientPlayerInteractionManager im, ClientPlayerEntity player, Hand hand, BlockHitResult hit
   ) {
@@ -297,12 +302,19 @@ public final class AtbEasyPlace {
       if (!existing.isAir() && !existing.isReplaceable() && existing.getBlock() == expected.getBlock()) {
         return findVisibleTargetHit(world, player, eye, targetPos, effReach) != null ? 2 : 0;
       }
-      for (Direction nDir : new Direction[]{Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
+      boolean pouringWater = expected.isOf(Blocks.WATER);
+      for (Direction nDir : new Direction[]{Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP}) {
         BlockPos sup = targetPos.offset(nDir);
         if (!isSolidSupport(world, sup)) continue;
+        if (pouringWater && wouldAbsorbWater(world, sup)) continue;
         Direction f = nDir.getOpposite();
-        Vec3d pt = LegitRotator.facePoint(sup, f, 0.5, 0.5);
-        if (eye.squaredDistanceTo(pt) <= effReach * effReach && hitsExactFace(world, player, eye, pt, sup, f, effReach)) return 2;
+        double[][] uvs = (f == Direction.UP || f == Direction.DOWN)
+          ? UV_FLOOR_UP
+          : new double[][]{{0.50, 0.50}, {0.50, 0.72}, {0.50, 0.28}};
+        for (double[] uv : uvs) {
+          Vec3d pt = LegitRotator.facePoint(sup, f, uv[0], uv[1]);
+          if (eye.squaredDistanceTo(pt) <= effReach * effReach && hitsExactFace(world, player, eye, pt, sup, f, effReach)) return 2;
+        }
       }
       return 0;
     }
@@ -527,13 +539,20 @@ public final class AtbEasyPlace {
       }
       return Optional.empty();
     }
+    boolean pouringWater = expected.isOf(Blocks.WATER);
     for (Direction nDir : new Direction[]{Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP}) {
       BlockPos sup = targetPos.offset(nDir);
       if (!isSolidSupport(world, sup)) continue;
+      if (pouringWater && wouldAbsorbWater(world, sup)) continue;
       Direction f = nDir.getOpposite();
-      Vec3d pt = LegitRotator.facePoint(sup, f, 0.5, 0.5);
-      if (eye.squaredDistanceTo(pt) <= maxReach * maxReach && hitsExactFace(world, player, eye, pt, sup, f, maxReach)) {
-        return Optional.of(new PlacementPlan(targetPos, sup, f, pt, isInteractiveBlock(world, sup), true, false));
+      double[][] uvs = (f == Direction.UP || f == Direction.DOWN)
+        ? UV_FLOOR_UP
+        : new double[][]{{0.50, 0.50}, {0.50, 0.72}, {0.50, 0.28}};
+      for (double[] uv : uvs) {
+        Vec3d pt = LegitRotator.facePoint(sup, f, uv[0], uv[1]);
+        if (eye.squaredDistanceTo(pt) <= maxReach * maxReach && hitsExactFace(world, player, eye, pt, sup, f, maxReach)) {
+          return Optional.of(new PlacementPlan(targetPos, sup, f, pt, isInteractiveBlock(world, sup), true, false));
+        }
       }
     }
     return Optional.empty();
