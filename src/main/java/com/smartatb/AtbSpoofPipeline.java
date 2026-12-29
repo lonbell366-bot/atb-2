@@ -5,6 +5,7 @@ import com.smartatb.AtbLitematica.LayerPlanner;
 import com.smartatb.mixin.BlockItemInvoker;
 import net.minecraft.block.AbstractRailBlock;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.network.PlayerListEntry;
@@ -20,7 +21,6 @@ import net.minecraft.util.StringIdentifiable;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
@@ -392,6 +392,10 @@ public final class AtbSpoofPipeline {
 
   private static OrientationProfile classify(BlockState s) {
     if (s == null) return OrientationProfile.NONE;
+    if (s.isOf(Blocks.REDSTONE_WALL_TORCH) || s.isOf(Blocks.WALL_TORCH)
+      || s.isOf(Blocks.SOUL_WALL_TORCH) || s.isOf(Blocks.LADDER)) {
+      return OrientationProfile.NONE;
+    }
     if (s.contains(Properties.ORIENTATION)) return OrientationProfile.ORIENTATION_12;
     if (s.contains(Properties.ROTATION)) return OrientationProfile.ROTATION_16;
     if (s.contains(Properties.FACING) || s.contains(Properties.VERTICAL_DIRECTION)) return OrientationProfile.FULL_6;
