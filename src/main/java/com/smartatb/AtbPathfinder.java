@@ -13,6 +13,29 @@ public final class AtbPathfinder {
 
   private record Node(BlockPos pos, double g, double f, Node parent) {}
 
+  public static BlockPos resolveSafeStart(ClientWorld w, ClientPlayerEntity p) {
+    BlockPos raw = p.getBlockPos();
+    if (w == null) return raw;
+    if (!w.getBlockState(raw.down()).getCollisionShape(w, raw.down()).isEmpty()) return raw;
+    double px = p.getX(), py = p.getY(), pz = p.getZ();
+    BlockPos best = raw;
+    double bestD2 = Double.MAX_VALUE;
+    double[] offs = {-0.29, 0.0, 0.29};
+    for (double ox : offs) {
+      for (double oz : offs) {
+        BlockPos cand = BlockPos.ofFloored(px + ox, py + 0.05, pz + oz);
+        if (!w.getBlockState(cand.down()).getCollisionShape(w, cand.down()).isEmpty()
+          && w.getBlockState(cand).getCollisionShape(w, cand).isEmpty()
+          && w.getBlockState(cand.up()).getCollisionShape(w, cand.up()).isEmpty()) {
+          double d2 = (px - (cand.getX() + 0.5)) * (px - (cand.getX() + 0.5))
+            + (pz - (cand.getZ() + 0.5)) * (pz - (cand.getZ() + 0.5));
+          if (d2 < bestD2) { bestD2 = d2; best = cand; }
+        }
+      }
+    }
+    return best;
+  }
+
   public List<BlockPos> findPathToPlace(
     ClientWorld world, ClientPlayerEntity player, BlockPos start,
     BlockPos target, BlockState expected, boolean needsBreak, boolean needsAdjust,
@@ -34,6 +57,7 @@ public final class AtbPathfinder {
     BlockPos target, BlockState expected, boolean needsBreak, boolean needsAdjust,
     int buildLayerY, boolean requireLegitSpot, boolean aboveOnly
   ) {
+    BlockPos safeStart = resolveSafeStart(world, player);
     boolean targetHasWater = world.isChunkLoaded(target.getX() >> 4, target.getZ() >> 4)
       && !world.getBlockState(target).getFluidState().isEmpty();
     double reach = targetHasWater
@@ -43,36 +67,40 @@ public final class AtbPathfinder {
     boolean onlyLegitGate = !needsBreak && !needsAdjust && AtbEasyPlace.isNoSpoofGate(expected);
     boolean strictLegit = requireLegitSpot || onlyLegitGate;
     boolean wantAbove = !needsBreak && !needsAdjust;
-    int flexMinY = Math.min(start.getY(), buildLayerY) - 2;
+    int flexMinY = Math.min(safeStart.getY(), buildLayerY) - 2;
 
     if (wantAbove) {
-      if (start.getY() >= buildLayerY + 1) {
-        List<BlockPos> stayTop = search(world, player, start, target, expected, false, false, reach,
-          buildLayerY + 1, buildLayerY, false, strictLegit, true, false, true, 4500);
+      if (safeStart.getY() >= buildLayerY + 1) {
+        List<BlockPos> stayTop = search(world, player, safeStart, target, expected, false, false, reach,
+          buildLayerY + 1, buildLayerY, false, strictLegit, true, false, true, 8000);
         if (!stayTop.isEmpty()) return stayTop;
+
+        List<BlockPos> stayTopWet = search(world, player, safeStart, target, expected, false, false, reach,
+          buildLayerY + 1, buildLayerY, false, onlyLegitGate, true, true, true, 8000);
+        if (!stayTopWet.isEmpty()) return stayTopWet;
       }
 
-      List<BlockPos> climbDry = search(world, player, start, target, expected, false, false, reach,
-        flexMinY, buildLayerY, false, strictLegit, true, false, true, 7500);
+      List<BlockPos> climbDry = search(world, player, safeStart, target, expected, false, false, reach,
+        flexMinY, buildLayerY, false, strictLegit, true, false, true, 8000);
       if (!climbDry.isEmpty()) return climbDry;
 
-      List<BlockPos> climbWet = search(world, player, start, target, expected, false, false, reach,
+      List<BlockPos> climbWet = search(world, player, safeStart, target, expected, false, false, reach,
         flexMinY, buildLayerY, false, onlyLegitGate, true, true, true, 9000);
       if (!climbWet.isEmpty()) return climbWet;
 
       if (aboveOnly) return List.of();
     }
 
-    List<BlockPos> dryPath = search(world, player, start, target, expected, needsBreak, needsAdjust, reach,
+    List<BlockPos> dryPath = search(world, player, safeStart, target, expected, needsBreak, needsAdjust, reach,
       flexMinY, buildLayerY, false, strictLegit, true, false, false, 7000);
     if (!dryPath.isEmpty()) return dryPath;
 
-    List<BlockPos> anyPath = search(world, player, start, target, expected, needsBreak, needsAdjust, reach,
-      flexMinY, buildLayerY, false, onlyLegitGate, true, true, false, 10000);
+    List<BlockPos> anyPath = search(world, player, safeStart, target, expected, needsBreak, needsAdjust, reach,
+      flexMinY, buildLayerY, false, onlyLegitGate, true, true, false, 9500);
     if (!anyPath.isEmpty()) return anyPath;
 
-    return search(world, player, start, target, expected, needsBreak, needsAdjust, reach,
-      flexMinY, buildLayerY, true, false, true, true, false, 10000);
+    return search(world, player, safeStart, target, expected, needsBreak, needsAdjust, reach,
+      flexMinY, buildLayerY, true, false, true, true, false, 9500);
   }
 
   private List<BlockPos> search(
@@ -113,12 +141,8 @@ public final class AtbPathfinder {
         if (heightOk && d2 >= 1.0 && d2 <= maxCheckD2 && (allowWet || !hasFluid(world, cur.pos))) {
           if (!targetLoaded) return smoothPath(world, rebuild(cur));
           int quality = AtbEasyPlace.evalStandSpot(world, player, cur.pos, target, expected, needsBreak, needsAdjust, reach);
-          if (quality == 2) {
-            return smoothPath(world, rebuild(cur));
-          }
-          if (!requireLegitSpot && quality == 1 && bestSpoofFallback == null) {
-            bestSpoofFallback = cur;
-          }
+          if (quality == 2) return smoothPath(world, rebuild(cur));
+          if (!requireLegitSpot && quality == 1 && bestSpoofFallback == null) bestSpoofFallback = cur;
         }
       }
 
@@ -139,13 +163,13 @@ public final class AtbPathfinder {
         if (cur.parent != null) {
           int ndx = Integer.compare(nxt.getX(), cur.pos.getX());
           int ndz = Integer.compare(nxt.getZ(), cur.pos.getZ());
-          if (ndx != prevDx || ndz != prevDz) stepCost += 0.22;
+          if (ndx != prevDx || ndz != prevDz) stepCost += 0.25;
         }
 
         if (stepDist > 1.6) stepCost += 3.8;
-        if (nxt.getY() < cur.pos.getY()) stepCost += 2.6;
-        if (nxt.getY() <= buildLayerY) stepCost += 3.5;
-        if (nxt.getY() > cur.pos.getY()) stepCost += (cur.pos.getY() <= buildLayerY || curInFluid) ? 0.15 : 0.50;
+        if (nxt.getY() < cur.pos.getY()) stepCost += 3.2;
+        if (nxt.getY() <= buildLayerY) stepCost += 5.5;
+        if (nxt.getY() > cur.pos.getY()) stepCost += (cur.pos.getY() <= buildLayerY || curInFluid) ? 0.12 : 0.50;
         if (nxtWet) stepCost += curInFluid ? 2.5 : 10.0;
         if (isSlipperyIce(world, nxt.down())) stepCost += 2.2;
         if (isEdgeExposed(world, nxt)) stepCost += 0.25;
@@ -159,14 +183,9 @@ public final class AtbPathfinder {
       }
     }
 
-    if (bestSpoofFallback != null) {
-      return smoothPath(world, rebuild(bestSpoofFallback));
-    }
-    if (allowPartial && closest != startNode) {
-      double endDist = Math.sqrt(closestD2);
-      if (endDist + 1.5 < startDist) {
-        return smoothPath(world, rebuild(closest));
-      }
+    if (bestSpoofFallback != null) return smoothPath(world, rebuild(bestSpoofFallback));
+    if (allowPartial && closest != startNode && Math.sqrt(closestD2) + 1.5 < startDist) {
+      return smoothPath(world, rebuild(closest));
     }
     return List.of();
   }
@@ -175,8 +194,8 @@ public final class AtbPathfinder {
     if (world == null) return false;
     double dx = x2 - x1, dz = z2 - z1, dist = Math.hypot(dx, dz);
     if (dist < 0.05) return true;
-    int samples = Math.max(3, (int) Math.ceil(dist * 3.5));
-    double px = -dz / dist * 0.34, pz = dx / dist * 0.34;
+    int samples = Math.max(4, (int) Math.ceil(dist * 4.0));
+    double px = -dz / dist * 0.48, pz = dx / dist * 0.48;
     for (int s = 1; s <= samples; s++) {
       double t = (double) s / samples;
       double x = x1 + dx * t, z = z1 + dz * t;
@@ -215,7 +234,7 @@ public final class AtbPathfinder {
         continue;
       }
       int farthest = i + 1;
-      int maxLook = Math.min(raw.size() - 1, i + 8);
+      int maxLook = Math.min(raw.size() - 1, i + 7);
       for (int j = maxLook; j > i + 1; j--) {
         if (j + 1 < raw.size() && (raw.get(j).getSquaredDistance(raw.get(j + 1)) > 2.5 || raw.get(j).getY() != raw.get(j + 1).getY())) continue;
         BlockPos a = raw.get(i), b = raw.get(j);
@@ -267,8 +286,7 @@ public final class AtbPathfinder {
       for (int[] j : jumps) {
         BlockPos mid = p.add(j[0] / 2, 0, j[1] / 2);
         BlockPos land = p.add(j[0], 0, j[1]);
-        if (land.getY() < minAllowedY) continue;
-        if (hasFloor(w, mid.down())) continue;
+        if (land.getY() < minAllowedY || hasFloor(w, mid.down())) continue;
         if (isPassable(w, mid) && isPassable(w, mid.up()) && isPassable(w, mid.up(2))
           && canStandDry(w, land) && isPassable(w, land.up(2))) {
           list.add(land);
@@ -287,9 +305,7 @@ public final class AtbPathfinder {
     return true;
   }
 
-  private boolean canStandDry(ClientWorld w, BlockPos feet) {
-    return canStandBasic(w, feet) && !hasFluid(w, feet);
-  }
+  private boolean canStandDry(ClientWorld w, BlockPos feet) { return canStandBasic(w, feet) && !hasFluid(w, feet); }
 
   private boolean canStandBasic(ClientWorld w, BlockPos feet) {
     if (!hasFloor(w, feet.down()) || !isPassable(w, feet) || !isPassable(w, feet.up())) return false;
@@ -297,22 +313,8 @@ public final class AtbPathfinder {
     return !fl.isOf(Blocks.LAVA) && !fl.isOf(Blocks.MAGMA_BLOCK) && !fl.isOf(Blocks.CACTUS) && !fl.isOf(Blocks.CAMPFIRE);
   }
 
-  private boolean hasFluid(ClientWorld w, BlockPos p) {
-    return !w.getBlockState(p).getFluidState().isEmpty();
-  }
-
-  private boolean isSlipperyIce(ClientWorld w, BlockPos p) {
-    BlockState s = w.getBlockState(p);
-    return s.isOf(Blocks.ICE) || s.isOf(Blocks.PACKED_ICE) || s.isOf(Blocks.BLUE_ICE);
-  }
-
-  private boolean hasFloor(ClientWorld w, BlockPos p) {
-    BlockState s = w.getBlockState(p);
-    return !s.isAir() && !s.getCollisionShape(w, p).isEmpty();
-  }
-
-  private boolean isPassable(ClientWorld w, BlockPos p) {
-    BlockState s = w.getBlockState(p);
-    return s.getCollisionShape(w, p).isEmpty() && !s.isOf(Blocks.LAVA);
-  }
+  private boolean hasFluid(ClientWorld w, BlockPos p) { return !w.getBlockState(p).getFluidState().isEmpty(); }
+  private boolean isSlipperyIce(ClientWorld w, BlockPos p) { BlockState s = w.getBlockState(p); return s.isOf(Blocks.ICE) || s.isOf(Blocks.PACKED_ICE) || s.isOf(Blocks.BLUE_ICE); }
+  private boolean hasFloor(ClientWorld w, BlockPos p) { BlockState s = w.getBlockState(p); return !s.isAir() && !s.getCollisionShape(w, p).isEmpty(); }
+  private boolean isPassable(ClientWorld w, BlockPos p) { BlockState s = w.getBlockState(p); return s.getCollisionShape(w, p).isEmpty() && !s.isOf(Blocks.LAVA); }
 }
