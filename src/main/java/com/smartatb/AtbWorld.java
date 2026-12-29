@@ -127,7 +127,7 @@ public final class AtbWorld {
     }
 
     private boolean wantsLegitStand(LayerPlanner.Task t) {
-      return t != null && !t.needsBreak() && !t.needsAdjust() && (AtbEasyPlace.isNoSpoofGate(t.expected()) || AtbSpoofPipeline.needsOrientation(t.expected()));
+      return t != null && !t.needsBreak() && !t.needsAdjust() && (AtbEasyPlace.isNoSpoofGate(t.expected()) || AtbSpoofPipeline.prefersLegitStandSpot(t.expected()));
     }
 
     private boolean canStartEdgePeek(ClientPlayerEntity p, BlockPos pos) {
