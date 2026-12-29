@@ -35,8 +35,6 @@ public final class AtbMovement {
 
   private static long noSneakUntilMs = 0L;
   private static int jumpHoldTicks = 0;
-  private static int strafeUnstuckTicks = 0;
-  private static int strafeDir = 1;
   private static volatile boolean guardBreaking = false;
   private static volatile boolean botAdjusting = false;
 
@@ -44,6 +42,7 @@ public final class AtbMovement {
 
   public static boolean shouldGuardBreaking() { return guardBreaking; }
   public static boolean isBotAdjusting() { return botAdjusting; }
+  public static void triggerCornerUnstuck() {}
 
   public static void cancelBreakingClean(MinecraftClient c) {
     guardBreaking = false;
@@ -248,19 +247,21 @@ public final class AtbMovement {
     int playerY = p.getBlockPos().getY();
     while (idx < path.size()) {
       BlockPos cur = path.get(idx);
-      double dCur = Math.hypot(p.getX() - (cur.getX() + 0.5), p.getZ() - (cur.getZ() + 0.5));
+      double cx = cur.getX() + 0.5, cz = cur.getZ() + 0.5;
+      double dCur = Math.hypot(p.getX() - cx, p.getZ() - cz);
       double dyCur = Math.abs(p.getY() - cur.getY());
       boolean nextIsSpecial = (idx + 1 < path.size())
         && (cur.getSquaredDistance(path.get(idx + 1)) > 2.5 || path.get(idx + 1).getY() != cur.getY());
-      double thresh = nextIsSpecial ? 0.30 : 0.48;
-      if (dCur < thresh && dyCur <= 0.70) { idx++; continue; }
+      double thresh = nextIsSpecial ? 0.36 : 0.55;
+      if (dCur < thresh && dyCur <= 0.72) { idx++; continue; }
 
       if (!nextIsSpecial && idx + 1 < path.size() && mc != null && mc.world != null
         && cur.getY() == playerY && path.get(idx + 1).getY() == playerY && dCur < 1.35) {
         BlockPos nxt = path.get(idx + 1);
-        double dNxt = Math.hypot(p.getX() - (nxt.getX() + 0.5), p.getZ() - (nxt.getZ() + 0.5));
-        if (dNxt < Math.hypot(cur.getX() - nxt.getX(), cur.getZ() - nxt.getZ()) + 0.2
-          && AtbPathfinder.hasSafeDryLine(mc.world, p.getX(), p.getZ(), nxt.getX() + 0.5, nxt.getZ() + 0.5, playerY)) {
+        double vx = (nxt.getX() + 0.5) - cx, vz = (nxt.getZ() + 0.5) - cz;
+        double px = p.getX() - cx, pz = p.getZ() - cz;
+        double dot = px * vx + pz * vz;
+        if (dot >= -0.05 && AtbPathfinder.hasSafeDryLine(mc.world, p.getX(), p.getZ(), nxt.getX() + 0.5, nxt.getZ() + 0.5, playerY)) {
           idx++;
           continue;
         }
@@ -269,15 +270,11 @@ public final class AtbMovement {
     }
     return idx;
   }
-  public static void triggerCornerUnstuck() {
-    strafeUnstuckTicks = 5;
-    strafeDir = -strafeDir;
-  }
-
   public static void followPathNode(MinecraftClient c, List<BlockPos> path, int pathIdx, LegitRotator rotator) {
     ClientPlayerEntity p = c.player;
     if (p == null || pathIdx < 0 || pathIdx >= path.size()) return;
     rotator.cancel();
+    releaseSideKeys(c);
 
     BlockPos node = path.get(pathIdx);
     int playerY = p.getBlockPos().getY();
@@ -287,40 +284,26 @@ public final class AtbMovement {
     boolean onIce = isStandingOnIce(c, p);
 
     double aimX = node.getX() + 0.5, aimZ = node.getZ() + 0.5;
-    boolean usingLookahead = false;
-    if (!inWater && !goingUp && !goingDown && pathIdx + 1 < path.size()) {
-      BlockPos nxt = path.get(pathIdx + 1);
-      boolean nxtFlat = nxt.getY() == playerY && node.getSquaredDistance(nxt) <= 2.5;
-      double dNode = Math.hypot(aimX - p.getX(), aimZ - p.getZ());
-      if (nxtFlat && dNode < 1.15 && c.world != null
-        && AtbPathfinder.hasSafeDryLine(c.world, p.getX(), p.getZ(), nxt.getX() + 0.5, nxt.getZ() + 0.5, playerY)) {
-        aimX = nxt.getX() + 0.5;
-        aimZ = nxt.getZ() + 0.5;
-        usingLookahead = true;
-      }
-    }
-
     double dx = aimX - p.getX(), dz = aimZ - p.getZ();
     double dist = Math.hypot(dx, dz);
-    if (dist < 0.14) { releaseMoveKeys(c); return; }
 
-    float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-    float yawDiff = steerYawSmoothGcd(c, p, desiredYaw, 42.0f);
-    levelPitchWhileWalking(c, p, 12.0f);
-
-    double dirX = dx / dist, dirZ = dz / dist;
-    boolean airAheadMid = isAirFloor(c, p.getX() + dirX * 0.65, p.getY() - 0.25, p.getZ() + dirZ * 0.65);
-    boolean isGapJump = !usingLookahead && (node.getY() == playerY) && dist > 1.35 && airAheadMid;
-
-    releaseSideKeys(c);
-    if (strafeUnstuckTicks > 0 && !inWater) {
-      strafeUnstuckTicks--;
-      if (strafeDir > 0) c.options.rightKey.setPressed(true);
-      else c.options.leftKey.setPressed(true);
+    if (dist < 0.16 && Math.abs(p.getY() - node.getY()) <= 0.65) {
+      releaseMoveKeys(c);
+      return;
     }
 
-    float maxWalkAngle = isGapJump ? 14.0f : 42.0f;
-    boolean walkForward = yawDiff < maxWalkAngle;
+    float desiredYaw = (dist > 0.08) ? (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0) : p.getYaw();
+    float curDiff = Math.abs(MathHelper.wrapDegrees(desiredYaw - p.getYaw()));
+    float turnSpeed = curDiff > 45.0f ? 52.0f : 34.0f;
+    float yawDiff = steerYawSmoothGcd(c, p, desiredYaw, turnSpeed);
+    levelPitchWhileWalking(c, p, 14.0f);
+
+    double dirX = dist > 1e-4 ? dx / dist : 0.0, dirZ = dist > 1e-4 ? dz / dist : 0.0;
+    boolean airAheadMid = isAirFloor(c, p.getX() + dirX * 0.65, p.getY() - 0.25, p.getZ() + dirZ * 0.65);
+    boolean isGapJump = (node.getY() == playerY) && dist > 1.35 && airAheadMid;
+
+    float maxWalkAngle = isGapJump ? 14.0f : 28.0f;
+    boolean walkForward = yawDiff < maxWalkAngle && dist >= 0.12;
     c.options.forwardKey.setPressed(walkForward);
 
     long now = System.currentTimeMillis();
@@ -332,12 +315,19 @@ public final class AtbMovement {
       return;
     }
 
-    boolean nearLedge = Config.get().safeWalk && isMovingTowardLedgeStraight(c, p, dirX, dirZ, dist);
+    boolean sharpTurnAhead = false;
+    if (pathIdx + 1 < path.size()) {
+      BlockPos nxt = path.get(pathIdx + 1);
+      float nextYaw = (float) (Math.toDegrees(Math.atan2((nxt.getZ() + 0.5) - aimZ, (nxt.getX() + 0.5) - aimX)) - 90.0);
+      sharpTurnAhead = Math.abs(MathHelper.wrapDegrees(nextYaw - desiredYaw)) > 32.0f;
+    }
     boolean isLastNode = (pathIdx >= path.size() - 1);
-    boolean canSafeSprint = walkForward && yawDiff < 16.0f && !onIce && !nearLedge
-      && !goingDown && !nextGoingDown && p.getHungerManager().getFoodLevel() > 6
-      && ((isGapJump) || ((dist > 2.2 || !isLastNode) && !goingUp && c.world != null
-        && AtbPathfinder.hasSafeDryLine(c.world, p.getX(), p.getZ(), aimX, aimZ, playerY)));
+    boolean nearLedge = Config.get().safeWalk && isMovingTowardLedgeStraight(c, p, dirX, dirZ, dist);
+
+    boolean canSafeSprint = walkForward && yawDiff < 14.0f && !onIce && !nearLedge
+      && !goingDown && !nextGoingDown && !goingUp && p.getHungerManager().getFoodLevel() > 6
+      && (isGapJump || (dist > 2.4 && !(sharpTurnAhead && dist < 2.2) && !(isLastNode && dist < 2.4)
+        && c.world != null && AtbPathfinder.hasSafeDryLine(c.world, p.getX(), p.getZ(), aimX, aimZ, playerY)));
     c.options.sprintKey.setPressed(canSafeSprint);
 
     if (jumpHoldTicks > 0) {
@@ -361,7 +351,8 @@ public final class AtbMovement {
     } else if (!p.isOnGround() || goingUp || goingDown || nextGoingDown || isGapJump || now < noSneakUntilMs) {
       setSneak(c, false);
     } else {
-      setSneak(c, nearLedge || (onIce && dist < 1.15));
+      boolean brakeFinal = isLastNode && dist < 0.72 && Math.hypot(p.getVelocity().x, p.getVelocity().z) > 0.13;
+      setSneak(c, nearLedge || (onIce && dist < 1.25) || brakeFinal);
     }
   }
 
@@ -374,9 +365,11 @@ public final class AtbMovement {
     c.options.jumpKey.setPressed(false);
     releaseSideKeys(c);
     double dx = (targetPos.getX() + 0.5) - p.getX(), dz = (targetPos.getZ() + 0.5) - p.getZ();
-    float diff = steerYawSmoothGcd(c, p, (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0), 30.0f);
+    double dist = Math.hypot(dx, dz);
+    if (dist < 0.25) { c.options.forwardKey.setPressed(false); return; }
+    float diff = steerYawSmoothGcd(c, p, (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0), 34.0f);
     levelPitchWhileWalking(c, p, 78.0f);
-    c.options.forwardKey.setPressed(p.isSneaking() && diff < 32.0f);
+    c.options.forwardKey.setPressed(p.isSneaking() && diff < 28.0f);
   }
 
   private static float steerYawSmoothGcd(MinecraftClient c, ClientPlayerEntity p, float desiredYaw, float maxStepDeg) {
@@ -384,7 +377,7 @@ public final class AtbMovement {
     if (Math.abs(diff) > 1.2f) {
       double sens = c.options.getMouseSensitivity().getValue();
       double f = sens * 0.6 + 0.2, gcd = Math.max(0.01, f * f * f * 1.2);
-      float step = MathHelper.clamp(diff * 0.72f, -maxStepDeg, maxStepDeg);
+      float step = MathHelper.clamp(diff * 0.85f, -maxStepDeg, maxStepDeg);
       if (Math.abs(step) < gcd) step = (float) (Math.signum(diff) * gcd);
       p.setYaw(p.getYaw() + (float) (Math.round(step / gcd) * gcd));
     }
@@ -445,7 +438,6 @@ public final class AtbMovement {
     c.options.jumpKey.setPressed(false);
     c.options.sprintKey.setPressed(false);
     jumpHoldTicks = 0;
-    strafeUnstuckTicks = 0;
     releaseSideKeys(c);
   }
 
