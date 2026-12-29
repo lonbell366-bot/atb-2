@@ -22,9 +22,9 @@ public final class AtbClientGui {
 
   private AtbClientGui() {}
 
-  // 1. FONT CLIENT THANH MANH (minecraft:uniform 1.21.11)
-  private static final Style FNT = resolveFont();
-  private static final Style BLD = FNT.withBold(true);
+  // 1. FONT CLIENT THANH MANH (minecraft:uniform) + CACHE ZERO-GC
+  private static final Style FNT = resolveFont(), BLD = FNT.withBold(true);
+  private static final Map<String, MutableText> TXT_C = new HashMap<>(96), BLD_C = new HashMap<>(96);
 
   private static Style resolveFont() {
     try {
@@ -42,23 +42,34 @@ public final class AtbClientGui {
 
   private static Object makeDesc(Class<?> cls, Identifier id) {
     try { return cls.getConstructor(Identifier.class).newInstance(id); } catch (Throwable ignored) {}
-    for (Class<?> sub : cls.getDeclaredClasses()) {
+    for (Class<?> sub : cls.getDeclaredClasses())
       try { var c = sub.getConstructor(Identifier.class); c.setAccessible(true); return c.newInstance(id); } catch (Throwable ignored) {}
-    }
     return null;
   }
 
-  public static MutableText font(String s) { return Text.literal(s == null ? "" : s).setStyle(FNT); }
-  public static MutableText fontBold(String s) { return Text.literal(s == null ? "" : s).setStyle(BLD); }
+  public static MutableText font(String s) {
+    String k = s == null ? "" : s;
+    if (TXT_C.size() > 240) TXT_C.clear();
+    return TXT_C.computeIfAbsent(k, v -> Text.literal(v).setStyle(FNT));
+  }
+
+  public static MutableText fontBold(String s) {
+    String k = s == null ? "" : s;
+    if (BLD_C.size() > 240) BLD_C.clear();
+    return BLD_C.computeIfAbsent(k, v -> Text.literal(v).setStyle(BLD));
+  }
+
   public static void drawTxt(DrawContext g, TextRenderer tr, String s, int x, int y, int col, boolean b) {
     g.drawText(tr, b ? fontBold(s) : font(s), x, y, col, false);
   }
+
   public static void drawTxtSh(DrawContext g, TextRenderer tr, String s, int x, int y, int col, boolean b) {
     MutableText t = b ? fontBold(s) : font(s);
-    g.drawText(tr, t, x + 1, y + 1, 0x7A000000, false);
-    g.drawText(tr, t, x, y, col, false);
+    g.drawText(tr, t, x + 1, y + 1, 0x80000000, false); g.drawText(tr, t, x, y, col, false);
   }
+
   public static int txtW(TextRenderer tr, String s, boolean b) { return tr.getWidth(b ? fontBold(s) : font(s)); }
+
   private static String trim(TextRenderer tr, String s, int maxW, boolean b) {
     if (s == null) return "";
     if (txtW(tr, s, b) <= maxW) return s;
@@ -67,8 +78,8 @@ public final class AtbClientGui {
     return s.substring(0, Math.max(0, e)) + "...";
   }
 
-  // 2. KINH MO DEN-TRANG + NUOC 3D CHAN THAT (GERSTNER + SPECULAR + CAUSTICS + BOT VO)
-  private static int lerpCol(int c1, int c2, float t) {
+  // 2. KINH MO DEN-TRANG + NUOC 3D CHAN THAT + GIOT BAN VAT LY (ZERO ALLOC)
+  private static int lerp(int c1, int c2, float t) {
     t = MathHelper.clamp(t, 0f, 1f);
     int a = Math.round(((c1 >>> 24) & 0xFF) + (((c2 >>> 24) & 0xFF) - ((c1 >>> 24) & 0xFF)) * t);
     int r = Math.round(((c1 >>> 16) & 0xFF) + (((c2 >>> 16) & 0xFF) - ((c1 >>> 16) & 0xFF)) * t);
@@ -87,113 +98,105 @@ public final class AtbClientGui {
     g.fill(x + 1, y, x + w - 1, y + 1, c1); g.fillGradient(x, y + 1, x + w, y + h - 1, c1, c2); g.fill(x + 1, y + h - 1, x + w - 1, y + h, c2);
   }
 
-  private static void rBorder(DrawContext g, int x, int y, int w, int h, int c1, int c2) {
+  private static void rBdr(DrawContext g, int x, int y, int w, int h, int c1, int c2) {
     g.fill(x + 1, y, x + w - 1, y + 1, c1); g.fill(x + 1, y + h - 1, x + w - 1, y + h, c2);
     g.fillGradient(x, y + 1, x + 1, y + h - 1, c1, c2); g.fillGradient(x + w - 1, y + 1, x + w, y + h - 1, c1, c2);
   }
 
-  private static void shadow3(DrawContext g, int x, int y, int w, int h) {
-    rFill(g, x - 2, y - 1, w + 6, h + 5, 0x22000000);
-    rFill(g, x - 1, y, w + 4, h + 4, 0x36000000);
-    rFill(g, x + 1, y + 2, w + 1, h + 1, 0x52000000);
+  private static void glass(DrawContext g, int x, int y, int w, int h, int c1, int c2, int b1, int b2) {
+    rFill(g, x - 3, y - 1, w + 8, h + 7, 0x16000000); rFill(g, x - 2, y, w + 6, h + 5, 0x26000000);
+    rFill(g, x - 1, y + 1, w + 3, h + 3, 0x3A000000); rFill(g, x + 1, y + 2, w + 1, h + 1, 0x55000000);
+    rGrad(g, x, y, w, h, c1, c2); rBdr(g, x, y, w, h, b1, b2);
+    g.fillGradient(x + 2, y + 1, x + w - 2, y + 2, 0xB8FFFFFF, 0x18FFFFFF);
+    g.fill(x + 2, y + h - 2, x + w - 2, y + h - 1, 0x18FFFFFF);
   }
 
-  private static float waveY(float lx, float t, float base, float amp, float fr, float spd, float rx, float ra, float rt) {
+  private static float wY(float lx, float t, float base, float amp, float fr, float spd, float rx, float ra, float rt) {
     float ph = lx * fr + t * spd;
-    float h = (float) (Math.sin(ph) * amp + Math.sin(ph * 1.93f - t * spd * 0.72f + 1.1f) * (amp * 0.34f) + Math.cos(lx * fr * 0.47f - t * 0.85f) * (amp * 0.28f));
-    if (ra > 0.05f) {
-      float d = Math.abs(lx - rx);
-      h += (float) (Math.sin(d * 0.22f - rt * 12f) * ra * Math.exp(-d * 0.022f - rt * 1.9f));
-    }
+    float h = MathHelper.sin(ph) * amp + MathHelper.sin(ph * 1.93f - t * spd * 0.72f + 1.1f) * (amp * 0.34f) + MathHelper.cos(lx * fr * 0.47f - t * 0.85f) * (amp * 0.28f);
+    if (ra > 0.05f) { float d = Math.abs(lx - rx); h += MathHelper.sin(d * 0.24f - rt * 13.5f) * ra * (float) Math.exp(-d * 0.020f - rt * 1.85f); }
     return base + h;
   }
 
-  private static void drawWater3D(DrawContext g, int x, int y, int w, int h, float t, boolean sm, float rx, float ra, float rt) {
+  private static void water3D(DrawContext g, int x, int y, int w, int h, float t, boolean sm, float rx, float ra, float rt) {
     g.enableScissor(x, y, x + w, y + h);
-    int shW = Math.max(28, w / 3), shX = x - shW + (int) ((t * 24f) % (w + shW * 2));
-    g.fillGradient(shX, y, shX + shW, y + h / 2, 0x0CFFFFFF, 0x00FFFFFF);
-
-    int step = 2;
-    float bFar = y + h * (sm ? 0.74f : 0.70f), bMid = y + h * (sm ? 0.82f : 0.78f), bNear = y + h * (sm ? 0.89f : 0.86f);
-    float aFar = sm ? 2.0f : 6.2f, aMid = sm ? 1.7f : 5.2f, aNear = sm ? 1.4f : 4.2f;
-
-    for (int sx = x; sx < x + w; sx += step) {
-      int ex = Math.min(x + w, sx + step), wy = Math.round(waveY(sx - x, t, bFar, aFar, 0.022f, 0.95f, rx, ra * 0.35f, rt));
-      if (wy < y + h) { g.fillGradient(sx, wy, ex, y + h, 0x20CBD5E1, 0x0807090D); g.fill(sx, wy, ex, wy + 1, 0x32E2E8F0); }
+    int shW = Math.max(32, w / 3), shX = x - shW + (int) ((t * 22f) % (w + shW * 2));
+    g.fillGradient(shX, y, shX + shW, y + h / 2, 0x0EFFFFFF, 0x00FFFFFF);
+    for (int i = 0; i < (sm ? 4 : 10); i++) {
+      float sd = i * 53.7f;
+      int dx = x + 6 + (int) (Math.abs(MathHelper.sin(sd + t * 0.14f)) * Math.max(8, w - 12));
+      int dy = y + 6 + (int) (Math.abs(MathHelper.cos(sd * 1.3f - t * 0.11f)) * Math.max(8, h * 0.52f));
+      int al = Math.round((0.35f + 0.65f * Math.abs(MathHelper.sin(t * 1.2f + i))) * (sm ? 38f : 56f));
+      if (al > 8) g.fill(dx, dy, dx + 1, dy + 1, (al << 24) | 0xFFFFFF);
+    }
+    int st = sm ? 3 : 2;
+    float bF = y + h * (sm ? 0.74f : 0.69f), bM = y + h * (sm ? 0.82f : 0.77f), bN = y + h * (sm ? 0.89f : 0.85f);
+    float aF = sm ? 1.9f : 6.4f, aM = sm ? 1.6f : 5.4f, aN = sm ? 1.3f : 4.3f;
+    for (int sx = x; sx < x + w; sx += st) {
+      int ex = Math.min(x + w, sx + st), wy = Math.round(wY(sx - x, t, bF, aF, 0.022f, 0.92f, rx, ra * 0.35f, rt));
+      if (wy < y + h) { g.fillGradient(sx, wy, ex, y + h, 0x22CBD5E1, 0x0807090D); g.fill(sx, wy, ex, wy + 1, 0x38E2E8F0); }
     }
     int rays = sm ? 4 : 9;
     for (int i = 0; i < rays; i++) {
-      int rrx = x + Math.round((i + 0.5f) * (w / (float) rays) + (float) Math.sin(t * 0.75f + i * 1.9f) * (sm ? 8f : 20f));
-      int al = Math.round((0.5f + 0.5f * (float) Math.sin(t * 1.6f + i * 2.3f)) * (sm ? 18f : 28f));
-      if (al > 3) g.fillGradient(rrx, Math.round(bFar), rrx + (sm ? 7 : 15), y + h, (al << 24) | 0xFFFFFF, 0x00FFFFFF);
+      int rrx = x + Math.round((i + 0.5f) * (w / (float) rays) + MathHelper.sin(t * 0.72f + i * 1.9f) * (sm ? 7f : 22f));
+      int al = Math.round((0.45f + 0.55f * MathHelper.sin(t * 1.55f + i * 2.3f)) * (sm ? 20f : 32f));
+      if (al > 4) g.fillGradient(rrx, Math.round(bF) - 2, rrx + (sm ? 7 : 16), y + h, (al << 24) | 0xFFFFFF, 0x00FFFFFF);
     }
-    for (int sx = x; sx < x + w; sx += step) {
-      int ex = Math.min(x + w, sx + step); float lx = sx - x;
-      float w0 = waveY(lx, t, bMid, aMid, 0.031f, -1.55f, rx, ra * 0.65f, rt);
-      float w1 = waveY(lx + step, t, bMid, aMid, 0.031f, -1.55f, rx, ra * 0.65f, rt);
+    for (int sx = x; sx < x + w; sx += st) {
+      int ex = Math.min(x + w, sx + st); float lx = sx - x;
+      float w0 = wY(lx, t, bM, aM, 0.031f, -1.55f, rx, ra * 0.65f, rt), w1 = wY(lx + st, t, bM, aM, 0.031f, -1.55f, rx, ra * 0.65f, rt);
+      int wy = Math.round(w0);
+      if (wy < y + h) { g.fillGradient(sx, wy + 1, ex, y + h, 0x2AE2E8F2, 0x16090B10); g.fill(sx, wy, ex, wy + 1, (Math.round(42f + MathHelper.clamp(0.46f - (w1 - w0) * 0.40f, 0.14f, 1f) * 76f) << 24) | 0xF5F8FC); }
+    }
+    for (int sx = x; sx < x + w; sx += st) {
+      int ex = Math.min(x + w, sx + st); float lx = sx - x;
+      float w0 = wY(lx, t, bN, aN, 0.041f, 2.25f, rx, ra, rt), w1 = wY(lx + st, t, bN, aN, 0.041f, 2.25f, rx, ra, rt);
       int wy = Math.round(w0);
       if (wy < y + h) {
-        int cA = Math.round(36f + MathHelper.clamp(0.45f - (w1 - w0) * 0.38f, 0.15f, 1f) * 70f);
-        g.fillGradient(sx, wy + 1, ex, y + h, 0x28DDE5F0, 0x16090B10);
-        g.fill(sx, wy, ex, wy + 1, (cA << 24) | 0xF1F5F9);
+        float sp = MathHelper.clamp(0.50f - (w1 - w0) * 0.58f, 0.12f, 1f);
+        if (wy > y) g.fill(sx, wy - 1, ex, wy, (Math.round(sp * 54f) << 24) | 0xFFFFFF);
+        g.fill(sx, wy, ex, wy + 1, (Math.round(78f + sp * 165f) << 24) | 0xFFFFFF);
+        int sB = Math.min(y + h, wy + (sm ? 3 : 6));
+        g.fillGradient(sx, wy + 1, ex, sB, (Math.round(32f + sp * 62f) << 24) | 0xEDF2FA, 0x1C647082);
+        if (sB < y + h) g.fillGradient(sx, sB, ex, y + h, 0x2494A3B8, 0x3C05070B);
+        if (!sm && sp > 0.84f && (((sx + (int) (t * 28f)) & 15) == 0)) g.fill(sx, wy - 1, sx + 2, wy, 0xCCFFFFFF);
       }
     }
-    for (int sx = x; sx < x + w; sx += step) {
-      int ex = Math.min(x + w, sx + step); float lx = sx - x;
-      float w0 = waveY(lx, t, bNear, aNear, 0.041f, 2.25f, rx, ra, rt);
-      float w1 = waveY(lx + step, t, bNear, aNear, 0.041f, 2.25f, rx, ra, rt);
-      int wy = Math.round(w0);
-      if (wy < y + h) {
-        float spec = MathHelper.clamp(0.48f - (w1 - w0) * 0.56f, 0.12f, 1f);
-        if (wy > y) g.fill(sx, wy - 1, ex, wy, (Math.round(spec * 46f) << 24) | 0xFFFFFF);
-        g.fill(sx, wy, ex, wy + 1, (Math.round(70f + spec * 155f) << 24) | 0xFFFFFF);
-        int subB = Math.min(y + h, wy + (sm ? 3 : 5));
-        g.fillGradient(sx, wy + 1, ex, subB, (Math.round(28f + spec * 56f) << 24) | 0xE8EEF8, 0x1A647082);
-        if (subB < y + h) g.fillGradient(sx, subB, ex, y + h, 0x2294A3B8, 0x3A06080C);
-      }
-    }
-    for (int i = 0; i < (sm ? 6 : 16); i++) {
+    for (int i = 0; i < (sm ? 5 : 15); i++) {
       float sd = i * 41.37f, cyc = (t * (0.22f + (i % 5) * 0.07f) + (sd % 1f)) % 1f;
-      float lx = 8f + (float) (Math.abs(Math.sin(sd)) * Math.max(8, w - 16) + Math.sin(t * 2.2f + i) * 3.5f);
-      int sy = Math.round(waveY(lx, t, bNear, aNear, 0.041f, 2.25f, rx, ra, rt)), bx = x + Math.round(lx);
+      float lx = 8f + Math.abs(MathHelper.sin(sd)) * Math.max(8, w - 16) + MathHelper.sin(t * 2.2f + i) * 3.5f;
+      int sy = Math.round(wY(lx, t, bN, aN, 0.041f, 2.25f, rx, ra, rt)), bx = x + Math.round(lx);
       if (cyc < 0.86f) {
-        float r = cyc / 0.86f; int by = (y + h - 2) - Math.round(r * Math.max(4, (y + h) - sy - 2));
-        int al = Math.round((float) Math.sin(r * Math.PI) * (sm ? 115f : 155f));
-        if (by > sy + 1 && al > 12) {
-          int sz = (i % 3 == 0 && !sm) ? 3 : 2;
-          g.fill(bx, by, bx + sz, by + sz, ((al / 3) << 24) | 0xCBD5E1);
-          g.fill(bx, by, bx + 1, by + 1, (al << 24) | 0xFFFFFF);
-        }
+        float r = cyc / 0.86f; int by = (y + h - 2) - Math.round(r * Math.max(4, (y + h) - sy - 2)), al = Math.round(MathHelper.sin(r * (float) Math.PI) * (sm ? 115f : 165f));
+        if (by > sy + 1 && al > 12) { int sz = (i % 3 == 0 && !sm) ? 3 : 2; g.fill(bx, by, bx + sz, by + sz, ((al / 3) << 24) | 0xCBD5E1); g.fill(bx, by, bx + 1, by + 1, (al << 24) | 0xFFFFFF); }
       } else {
-        float p = (cyc - 0.86f) / 0.14f; int rw = Math.round(2f + p * (sm ? 5f : 9f)), al = Math.round((1f - p) * 145f);
+        float p = (cyc - 0.86f) / 0.14f; int rw = Math.round(2f + p * (sm ? 5f : 10f)), al = Math.round((1f - p) * 155f);
         if (al > 10) g.fill(bx - rw / 2, sy, bx + rw / 2, sy + 1, (al << 24) | 0xFFFFFF);
       }
     }
     g.disableScissor();
   }
 
-  private static void drawSwitch(DrawContext g, int x, int y, float anim, boolean hov, float burst) {
+  private static void drawSw(DrawContext g, int x, int y, float a, float hv, float br) {
     int w = 34, h = 16;
-    if (burst > 0.02f) {
-      int ex = Math.round((1f - burst) * 7f), ba = Math.round(burst * 92f);
-      rBorder(g, x - ex, y - ex / 2, w + ex * 2, h + ex, (ba << 24) | 0xFFFFFF, (ba << 24) | 0xFFFFFF);
-    }
-    int tTop = lerpCol(hov ? 0xFF2B303B : 0xFF1A1D24, hov ? 0xFFFFFFFF : 0xFFE8ECF2, anim);
-    int tBot = lerpCol(hov ? 0xFF1E222B : 0xFF12141A, 0xFFD4DBE6, anim);
-    int bdr = lerpCol(hov ? 0xFF7A8396 : 0xFF3E4452, 0xFFFFFFFF, anim);
-    if (anim > 0.15f) rFill(g, x - 1, y - 1, w + 2, h + 2, ((int) (anim * 52f) << 24) | 0xFFFFFF);
-    rGrad(g, x, y, w, h, tTop, tBot); rBorder(g, x, y, w, h, bdr, lerpCol(0xFF282D38, 0xFFCFD6E2, anim));
-    float ease = anim * anim * (3f - 2f * anim);
-    int ks = 12, kx = x + 2 + Math.round(ease * (w - ks - 4)), ky = y + 2;
-    rFill(g, kx + 1, ky + 1, ks, ks, 0x44000000);
-    rGrad(g, kx, ky, ks, ks, lerpCol(0xFFB8C0CE, 0xFF1A1D24, anim), lerpCol(0xFF7D8596, 0xFF07080B, anim));
-    g.fill(kx + 2, ky + 2, kx + 5, ky + 3, lerpCol(0xFFFFFFFF, 0x88FFFFFF, anim));
-    g.fill(kx + 4, ky + 5, kx + 8, ky + 7, lerpCol(0xFFEAEEF5, 0xFFFFFFFF, anim));
+    if (br > 0.02f) { int ex = Math.round((1f - br) * 8f), ba = Math.round(br * 105f); rBdr(g, x - ex, y - ex / 2, w + ex * 2, h + ex, (ba << 24) | 0xFFFFFF, (ba << 24) | 0xFFFFFF); }
+    int t1 = lerp(lerp(0xFF191C23, 0xFF2C313D, hv), lerp(0xFFEAEEF5, 0xFFFFFFFF, hv), a);
+    int t2 = lerp(lerp(0xFF101319, 0xFF1E222B, hv), 0xFFD4DBE6, a);
+    int bd = lerp(lerp(0xFF3E4452, 0xFF8892A6, hv), 0xFFFFFFFF, a);
+    if (a > 0.12f) rFill(g, x - 1, y - 1, w + 2, h + 2, (Math.round(a * 58f) << 24) | 0xFFFFFF);
+    rGrad(g, x, y, w, h, t1, t2); rBdr(g, x, y, w, h, bd, lerp(0xFF252A34, 0xFFCFD6E2, a));
+    float ez = a * a * (3f - 2f * a); int ks = 12, kx = x + 2 + Math.round(ez * (w - ks - 4)), ky = y + 2;
+    rFill(g, kx + 1, ky + 1, ks, ks, 0x4A000000);
+    rGrad(g, kx, ky, ks, ks, lerp(0xFFC2CAD8, 0xFF1D212A, a), lerp(0xFF7D8596, 0xFF06080B, a));
+    g.fill(kx + 2, ky + 2, kx + 6, ky + 3, lerp(0xFFFFFFFF, 0x99FFFFFF, a));
+    g.fill(kx + 4, ky + 5, kx + 8, ky + 7, lerp(0xFFEAEEF5, 0xFFFFFFFF, a));
   }
 
-  // 3. BANG THONG BAO TIEN TRINH HUD (Kinh mo den-trang + Nuoc 3D khong che chu)
+  // 3. HUD TIEN TRINH (CACHE 250MS -> TREO HANG GIO KHONG LAG!)
   private static float hudPct = 0f, hudRun = 0f;
-  private static long hudMs = 0L;
+  private static long hudMs = 0L, hudCacheMs = 0L;
+  private static String cSchem = "Chua load", cLayer = "Tang Y: --", cPct = "0.0%", cInfo = "Xo: 0 | Bo: 0 | EP+", cStatus = "";
+  private static double cRawPct = 0.0;
 
   public static void renderHud(DrawContext g, BuildEngine engine) {
     MinecraftClient mc = MinecraftClient.getInstance();
@@ -202,49 +205,48 @@ public final class AtbClientGui {
     float dt = (hudMs == 0L) ? 0.016f : MathHelper.clamp((now - hudMs) / 1000f, 0.001f, 0.1f);
     hudMs = now;
     float t = (now % 600_000L) / 1000f;
-    TextRenderer tr = mc.textRenderer;
-    LayerPlanner pl = engine.getPlanner();
-    boolean run = engine.isRunning();
-    double raw = pl.isLoaded() ? pl.getProgressPercent(mc.world) : 0.0;
-    hudPct += ((float) MathHelper.clamp(raw / 100.0, 0.0, 1.0) - hudPct) * Math.min(1f, dt * 8f);
+    TextRenderer tr = mc.textRenderer; LayerPlanner pl = engine.getPlanner(); boolean run = engine.isRunning();
+    int x = 8, y = 8, w = 194, h = 76;
+
+    if (now - hudCacheMs >= 250L) {
+      hudCacheMs = now;
+      cRawPct = pl.isLoaded() ? pl.getProgressPercent(mc.world) : 0.0;
+      cSchem = trim(tr, pl.isLoaded() ? pl.getLoadedName() : "Chua load", 80, false);
+      cLayer = pl.isLoaded() ? ("Tang Y: " + pl.getCurrentY() + "/" + pl.getMaxY()) : "Tang Y: --";
+      cPct = String.format(Locale.US, "%.1f%%", cRawPct);
+      cInfo = "Xo: " + InvHelper.countItem(mc.player.getInventory(), Items.WATER_BUCKET) + "  |  Bo: " + InvHelper.countItem(mc.player.getInventory(), Items.COOKED_BEEF) + "  |  " + (Config.get().easyPlaceEnabled ? "EP+" : "EP-");
+      cStatus = trim(tr, engine.getStatus(), w - 20, false);
+    }
+
+    hudPct += ((float) MathHelper.clamp(cRawPct / 100.0, 0.0, 1.0) - hudPct) * Math.min(1f, dt * 8f);
     hudRun += ((run ? 1f : 0f) - hudRun) * Math.min(1f, dt * 10f);
 
-    int x = 8, y = 8, w = 192, h = 74;
-    shadow3(g, x, y, w, h);
-    rGrad(g, x, y, w, h, 0xEB080A0E, 0xF012161E);
-    drawWater3D(g, x + 1, y + 1, w - 2, h - 2, t, true, 0f, 0f, 10f);
-    rFill(g, x + 5, y + 4, w - 10, 56, 0x5A07090D);
-    rBorder(g, x, y, w, h, 0xCCFFFFFF, 0x55757C8A);
-    g.fillGradient(x + 2, y + 1, x + w - 2, y + 2, 0x99FFFFFF, 0x15FFFFFF);
-    g.fill(x + 1, y + 7, x + 3, y + h - 7, lerpCol(0xFF525866, 0xFFFFFFFF, hudRun));
-
-    int pulse = (int) ((0.55 + 0.45 * Math.sin(t * 5.0)) * 255.0);
-    g.fill(x + 9, y + 9, x + 13, y + 13, run ? ((pulse << 24) | 0xFFFFFF) : 0xFF6B7280);
+    glass(g, x, y, w, h, 0xEC07090D, 0xF212161F, 0xD2FFFFFF, 0x5A757D8C);
+    water3D(g, x + 1, y + 1, w - 2, h - 2, t, true, 0f, 0f, 10f);
+    rFill(g, x + 5, y + 4, w - 10, 56, 0x6606080C);
+    g.fill(x + 1, y + 7, x + 3, y + h - 7, lerp(0xFF525866, 0xFFFFFFFF, hudRun));
+    int pls = Math.round((0.52f + 0.48f * MathHelper.sin(t * 5.0f)) * 255f);
+    g.fill(x + 9, y + 9, x + 13, y + 13, run ? ((pls << 24) | 0xFFFFFF) : 0xFF6B7280);
     drawTxtSh(g, tr, "SMART ATB", x + 17, y + 7, 0xFFFFFFFF, true);
 
     String bd = run ? "ON" : "OFF"; int bw = txtW(tr, bd, true) + 8, bx = x + 78;
-    rFill(g, bx, y + 6, bw, 11, lerpCol(0xFF232730, 0xFFF5F7FA, hudRun));
-    drawTxt(g, tr, bd, bx + 4, y + 7, lerpCol(0xFF9CA3AF, 0xFF080A0E, hudRun), true);
-    drawTxt(g, tr, trim(tr, pl.isLoaded() ? pl.getLoadedName() : "Chua load", w - (bx - x + bw + 10), false), bx + bw + 6, y + 7, 0xFFC8D0DC, false);
-    g.fillGradient(x + 8, y + 21, x + w - 8, y + 22, 0x66FFFFFF, 0x0CFFFFFF);
-
-    String ly = pl.isLoaded() ? ("Tang Y: " + pl.getCurrentY() + "/" + pl.getMaxY()) : "Tang Y: --";
-    String pc = String.format(Locale.US, "%.1f%%", raw);
-    drawTxtSh(g, tr, ly, x + 9, y + 25, 0xFFECF0F6, false);
-    drawTxtSh(g, tr, pc, x + w - 9 - txtW(tr, pc, true), y + 25, 0xFFFFFFFF, true);
+    rFill(g, bx, y + 6, bw, 11, lerp(0xFF232730, 0xFFF5F7FA, hudRun));
+    drawTxt(g, tr, bd, bx + 4, y + 7, lerp(0xFF9CA3AF, 0xFF080A0E, hudRun), true);
+    drawTxt(g, tr, cSchem, bx + bw + 6, y + 7, 0xFFC8D0DC, false);
+    g.fillGradient(x + 8, y + 21, x + w - 8, y + 22, 0x6EFFFFFF, 0x0CFFFFFF);
+    drawTxtSh(g, tr, cLayer, x + 9, y + 25, 0xFFECF0F6, false);
+    drawTxtSh(g, tr, cPct, x + w - 9 - txtW(tr, cPct, true), y + 25, 0xFFFFFFFF, true);
 
     int barX = x + 9, barY = y + 36, barW = w - 18, barH = 6, fw = Math.round(barW * hudPct);
-    rFill(g, barX, barY, barW, barH, 0xD0161A22); rBorder(g, barX, barY, barW, barH, 0x44FFFFFF, 0x22555E6E);
+    rFill(g, barX, barY, barW, barH, 0xD8141820); rBdr(g, barX, barY, barW, barH, 0x48FFFFFF, 0x22555E6E);
     if (fw > 2) {
       rGrad(g, barX + 1, barY + 1, Math.max(1, fw - 2), barH - 2, 0xFFFFFFFF, 0xFFAAB4C4);
-      int wp = barX + 1 + (int) ((t * 50f) % Math.max(8, fw)), we = Math.min(barX + fw - 1, wp + 18);
-      if (we > wp) g.fill(wp, barY + 1, we, barY + 3, 0x99FFFFFF);
+      int wp = barX + 1 + (int) ((t * 54f) % Math.max(8, fw)), we = Math.min(barX + fw - 1, wp + 20);
+      if (we > wp) g.fill(wp, barY + 1, we, barY + 3, 0xAAFFFFFF);
       g.fill(barX + fw - 2, barY + 1, barX + fw, barY + barH - 1, 0xFFFFFFFF);
     }
-    int xo = InvHelper.countItem(mc.player.getInventory(), Items.WATER_BUCKET);
-    int bo = InvHelper.countItem(mc.player.getInventory(), Items.COOKED_BEEF);
-    drawTxtSh(g, tr, "Xo: " + xo + "  |  Bo: " + bo + "  |  " + (Config.get().easyPlaceEnabled ? "EP+" : "EP-"), x + 9, y + 46, 0xFFDCE2EC, false);
-    drawTxtSh(g, tr, trim(tr, engine.getStatus(), w - 18, false), x + 9, y + 58, 0xFFB8C2D2, false);
+    drawTxtSh(g, tr, cInfo, x + 9, y + 46, 0xFFDCE2EC, false);
+    drawTxtSh(g, tr, cStatus, x + 9, y + 58, 0xFFB8C2D2, false);
   }
 
   private static void saveCfg() {
@@ -254,18 +256,23 @@ public final class AtbClientGui {
   }
 
   private record LogLine(String lv, String tx) {}
+  private static List<LogLine> cachedLogs = List.of();
+  private static long cachedLogsMs = 0L;
 
-  private static List<LogLine> readLogs() {
+  private static List<LogLine> readLogsCached() {
+    long now = System.currentTimeMillis();
+    if (now - cachedLogsMs < 400L) return cachedLogs;
+    cachedLogsMs = now; cachedLogs = readLogsRaw();
+    return cachedLogs;
+  }
+
+  private static List<LogLine> readLogsRaw() {
     List<LogLine> out = new ArrayList<>();
     try {
-      for (String n : new String[]{"getEntries", "getLogs", "getRecentLogs", "snapshot", "entries"}) {
+      for (String n : new String[]{"getEntries", "getLogs", "getRecentLogs", "snapshot", "entries"})
         try { if (AtbDiagnostics.class.getMethod(n).invoke(null) instanceof Collection<?> c) { extractLogs(c, out); if (!out.isEmpty()) return out; } } catch (Throwable ignored) {}
-      }
-      for (Field f : AtbDiagnostics.class.getDeclaredFields()) {
-        if (!Collection.class.isAssignableFrom(f.getType())) continue;
-        f.setAccessible(true);
-        if (f.get(null) instanceof Collection<?> c) { extractLogs(c, out); if (!out.isEmpty()) return out; }
-      }
+      for (Field f : AtbDiagnostics.class.getDeclaredFields())
+        if (Collection.class.isAssignableFrom(f.getType())) { f.setAccessible(true); if (f.get(null) instanceof Collection<?> c) { extractLogs(c, out); if (!out.isEmpty()) return out; } }
     } catch (Throwable ignored) {}
     return out;
   }
@@ -274,9 +281,8 @@ public final class AtbClientGui {
     for (Object it : col) {
       if (it == null) continue;
       String raw = fmtLog(it), up = raw.toUpperCase(Locale.ROOT);
-      String lv = (up.contains("ERROR") || up.contains("SERVER_CHAN") || up.contains("GHOST") || up.contains("TREO") || up.contains("KET"))
-        ? "ERROR" : ((up.contains("WARN") || up.contains("SAI_") || up.contains("KHONG_")) ? "WARN" : "INFO");
-      out.add(new LogLine(lv, raw));
+      out.add(new LogLine((up.contains("ERROR") || up.contains("SERVER_CHAN") || up.contains("GHOST") || up.contains("TREO") || up.contains("KET")) ? "ERROR"
+        : ((up.contains("WARN") || up.contains("SAI_") || up.contains("KHONG_")) ? "WARN" : "INFO"), raw));
     }
   }
 
@@ -294,18 +300,19 @@ public final class AtbClientGui {
   }
 
   private static void clearLogs() {
-    for (String n : new String[]{"clear", "clearLogs", "reset"}) { try { AtbDiagnostics.class.getMethod(n).invoke(null); return; } catch (Throwable ignored) {} }
-    try { for (Field f : AtbDiagnostics.class.getDeclaredFields()) { if (Collection.class.isAssignableFrom(f.getType())) { f.setAccessible(true); if (f.get(null) instanceof Collection<?> c) c.clear(); } } } catch (Throwable ignored) {}
+    cachedLogs = List.of(); cachedLogsMs = 0L;
+    for (String n : new String[]{"clear", "clearLogs", "reset"}) try { AtbDiagnostics.class.getMethod(n).invoke(null); return; } catch (Throwable ignored) {}
+    try { for (Field f : AtbDiagnostics.class.getDeclaredFields()) if (Collection.class.isAssignableFrom(f.getType())) { f.setAccessible(true); if (f.get(null) instanceof Collection<?> c) c.clear(); } } catch (Throwable ignored) {}
   }
 
   private static String report(BuildEngine eng) {
     StringBuilder sb = new StringBuilder("=== SMART ATB REPORT ===\n");
     if (eng != null) sb.append("Status: ").append(eng.getStatus()).append("\nY: ").append(eng.getPlanner().getCurrentY()).append("\n");
-    for (LogLine l : readLogs()) sb.append("[").append(l.lv()).append("] ").append(l.tx()).append("\n");
+    for (LogLine l : readLogsRaw()) sb.append("[").append(l.lv()).append("] ").append(l.tx()).append("\n");
     return sb.toString();
   }
 
-  // 4. MAN HINH F8 KIEU CLIENT (Den-Trang + Song nuoc 3D tuong tac + Nut gat ON/OFF)
+  // 4. MAN HINH F8 KIEU CLIENT CAO CAP (Kinh Den-Trang + Nuoc 3D + Giot ban + Hover Muot)
   public static final class ClientConfigScreen extends Screen {
     private enum Tab { SETTINGS, TUNING, LOGS }
     private record TCard(String k, String t, String d, int x, int y, int w, int h, BooleanSupplier g) {}
@@ -314,14 +321,15 @@ public final class AtbClientGui {
 
     private final Screen parent;
     private final BuildEngine engine;
-    private final Map<String, Float> anims = new HashMap<>(), bursts = new HashMap<>();
+    private final Map<String, Float> anims = new HashMap<>(), bursts = new HashMap<>(), hovA = new HashMap<>();
     private final List<TCard> toggles = new ArrayList<>();
     private final List<SCard> steppers = new ArrayList<>();
     private final List<PBtn> pills = new ArrayList<>();
+    private final float[] dpX = new float[16], dpY = new float[16], dpVx = new float[16], dpVy = new float[16], dpL = new float[16];
+    private int dpN = 0, scroll = 0, px, py, pw, ph, sideW, cx, cw, lastMx = -999;
     private Tab tab = Tab.SETTINGS;
-    private float tabYAnim = 0f, openAnim = 0f, botAnim = 0f, botBurst = 0f, ripX = 0f, ripAmp = 0f, ripAge = 10f;
+    private float tabYAnim = 0f, openAnim = 0f, botAnim = 0f, botHov = 0f, botBurst = 0f, ripX = 0f, ripAmp = 0f, ripAge = 10f;
     private long lastMs = 0L, toastUntil = 0L;
-    private int scroll = 0, px, py, pw, ph, sideW, cx, cw, lastMx = -999;
     private String toast = "";
 
     public ClientConfigScreen(BuildEngine engine) { this(null, engine); }
@@ -331,23 +339,28 @@ public final class AtbClientGui {
     private void toast(String s) { toast = s; toastUntil = System.currentTimeMillis() + 1800L; }
     private int tabY(Tab t) { return py + 76 + t.ordinal() * 25; }
     private static boolean in(int mx, int my, int x, int y, int w, int h) { return mx >= x && mx < x + w && my >= y && my < y + h; }
-    private void splash(float localX, float power) { ripX = localX; ripAmp = power; ripAge = 0f; }
+
+    private void splash(float lx, float pwr, boolean drops) {
+      ripX = lx; ripAmp = pwr; ripAge = 0f;
+      if (!drops) return;
+      float sy = py + ph * 0.84f;
+      for (int i = 0; i < 5; i++) {
+        int id = dpN++ & 15;
+        dpX[id] = px + lx + (i - 2) * 3f; dpY[id] = sy;
+        dpVx[id] = (i - 2) * 18f + MathHelper.sin(id * 7.3f) * 10f; dpVy[id] = -(45f + (i % 3) * 18f); dpL[id] = 1f;
+      }
+    }
 
     @Override
     protected void init() {
       this.clearChildren(); toggles.clear(); steppers.clear(); pills.clear();
-      pw = Math.min(456, this.width - 16); ph = Math.min(280, this.height - 14);
+      pw = Math.min(460, this.width - 16); ph = Math.min(282, this.height - 14);
       px = (this.width - pw) / 2; py = (this.height - ph) / 2;
       sideW = Math.max(108, Math.min(122, pw / 4)); cx = px + sideW + 10; cw = pw - sideW - 20;
       if (tabYAnim == 0f) tabYAnim = tabY(tab);
-
-      hit(px + 8, py + 40, sideW - 16, 26, () -> {
-        if (engine != null && this.client != null) { engine.setRunning(!engine.isRunning(), this.client); botBurst = 1f; splash(sideW * 0.5f, 7.5f); toast(engine.isRunning() ? "Da BAT SmartATB" : "Da TAM DUNG SmartATB"); }
-      });
-      for (Tab t : Tab.values()) hit(px + 8, tabY(t), sideW - 16, 21, () -> { if (tab != t) { tab = t; splash(pw * 0.4f, 6.0f); this.init(); } });
-      pill("Quet Schem", px + 8, py + ph - 46, sideW - 16, 17, false, () -> {
-        if (engine != null && this.client != null) { splash(sideW * 0.5f, 6.5f); toast(engine.syncFromLitematicaNow(this.client) ? "Da quet lai toan bo Schematic!" : "Chua bat Schematic!"); }
-      });
+      hit(px + 8, py + 40, sideW - 16, 26, () -> { if (engine != null && this.client != null) { engine.setRunning(!engine.isRunning(), this.client); botBurst = 1f; splash(sideW * 0.5f, 8f, true); toast(engine.isRunning() ? "Da BAT SmartATB" : "Da TAM DUNG SmartATB"); } });
+      for (Tab t : Tab.values()) hit(px + 8, tabY(t), sideW - 16, 21, () -> { if (tab != t) { tab = t; splash(pw * 0.45f, 6.2f, true); this.init(); } });
+      pill("Quet Schem", px + 8, py + ph - 46, sideW - 16, 17, false, () -> { if (engine != null && this.client != null) { splash(sideW * 0.5f, 6.8f, true); toast(engine.syncFromLitematicaNow(this.client) ? "Da quet lai toan bo Schematic!" : "Chua bat Schematic!"); } });
       pill("Dong (ESC)", px + 8, py + ph - 24, sideW - 16, 17, true, this::close);
       switch (tab) { case SETTINGS -> initSet(); case TUNING -> initTun(); case LOGS -> initLog(); }
     }
@@ -356,13 +369,13 @@ public final class AtbClientGui {
     private void pill(String l, int x, int y, int w, int h, boolean p, Runnable r) { pills.add(new PBtn(l, x, y, w, h, p)); hit(x, y, w, h, r); }
     private void tog(String k, String t, String d, int y, int h, BooleanSupplier g, Consumer<Boolean> s) {
       toggles.add(new TCard(k, t, d, cx, y, cw, h, g)); anims.putIfAbsent(k, g.getAsBoolean() ? 1f : 0f);
-      hit(cx, y, cw, h, () -> { s.accept(!g.getAsBoolean()); bursts.put(k, 1f); splash((cx - px) + cw - 22f, 7.2f); saveCfg(); });
+      hit(cx, y, cw, h, () -> { s.accept(!g.getAsBoolean()); bursts.put(k, 1f); splash((cx - px) + cw - 22f, 7.6f, true); saveCfg(); });
     }
     private void stp(String t, String d, Supplier<String> v, float r, int y, int h, Runnable dec, Runnable inc) {
       steppers.add(new SCard(t, d, v, r, cx, y, cw, h));
       int bw = 20, bh = Math.min(18, h - 10), by = y + (h - bh) / 2, pX = cx + cw - bw - 6;
-      pill("-", pX - bw - 44, by, bw, bh, false, () -> { dec.run(); splash(pX - px - 40f, 5.0f); saveCfg(); this.init(); });
-      pill("+", pX, by, bw, bh, true, () -> { inc.run(); splash(pX - px, 5.0f); saveCfg(); this.init(); });
+      pill("-", pX - bw - 44, by, bw, bh, false, () -> { dec.run(); splash(pX - px - 40f, 5.2f, true); saveCfg(); this.init(); });
+      pill("+", pX, by, bw, bh, true, () -> { inc.run(); splash(pX - px, 5.2f, true); saveCfg(); this.init(); });
     }
 
     private void initSet() {
@@ -406,138 +419,141 @@ public final class AtbClientGui {
       lastMs = now;
       float t = (now % 600_000L) / 1000f;
       openAnim = Math.min(1f, openAnim + dt * 7.5f);
-      tabYAnim += (tabY(tab) - tabYAnim) * Math.min(1f, dt * 15f);
-      boolean run = engine != null && engine.isRunning();
-      botAnim += ((run ? 1f : 0f) - botAnim) * Math.min(1f, dt * 13f);
-      botBurst = Math.max(0f, botBurst - dt * 3.4f);
+      float ez = 1f - (1f - openAnim) * (1f - openAnim) * (1f - openAnim);
+      int off = Math.round((1f - ez) * 10f);
 
-      if (in(mx, my, px, py, pw, ph) && Math.abs(mx - lastMx) > 10 && my > py + ph * 0.55f) { splash(mx - px, 3.8f); lastMx = mx; }
-      if (ripAmp > 0.02f) { ripAge += dt; ripAmp = Math.max(0f, ripAmp - dt * 2.2f); }
+      tabYAnim += (tabY(tab) - tabYAnim) * Math.min(1f, dt * 16f);
+      boolean run = engine != null && engine.isRunning();
+      botAnim += ((run ? 1f : 0f) - botAnim) * Math.min(1f, dt * 14f);
+      botBurst = Math.max(0f, botBurst - dt * 3.2f);
+      botHov += ((in(mx, my, px + 8, py + 40, sideW - 16, 26) ? 1f : 0f) - botHov) * Math.min(1f, dt * 14f);
+
+      if (in(mx, my, px, py, pw, ph) && Math.abs(mx - lastMx) > 10 && my > py + ph * 0.52f) { splash(mx - px, 4f, false); lastMx = mx; }
+      if (ripAmp > 0.02f) { ripAge += dt; ripAmp = Math.max(0f, ripAmp - dt * 2.1f); }
       for (TCard tc : toggles) {
         float cur = anims.getOrDefault(tc.k(), tc.g().getAsBoolean() ? 1f : 0f), trg = tc.g().getAsBoolean() ? 1f : 0f;
-        cur += (trg - cur) * Math.min(1f, dt * 14f);
-        anims.put(tc.k(), Math.abs(trg - cur) < 0.004f ? trg : cur);
-        float b = bursts.getOrDefault(tc.k(), 0f);
-        if (b > 0f) bursts.put(tc.k(), Math.max(0f, b - dt * 3.4f));
+        cur += (trg - cur) * Math.min(1f, dt * 14f); anims.put(tc.k(), Math.abs(trg - cur) < 0.004f ? trg : cur);
+        float hv = hovA.getOrDefault(tc.k(), 0f); hovA.put(tc.k(), hv + ((in(mx, my, tc.x(), tc.y(), tc.w(), tc.h()) ? 1f : 0f) - hv) * Math.min(1f, dt * 14f));
+        float b = bursts.getOrDefault(tc.k(), 0f); if (b > 0f) bursts.put(tc.k(), Math.max(0f, b - dt * 3.2f));
       }
 
-      g.fill(0, 0, this.width, this.height, ((int) (openAnim * 172f) << 24) | 0x040507);
-      shadow3(g, px, py, pw, ph);
-      rGrad(g, px, py, pw, ph, 0xF4080A0E, 0xF8131720);
-      drawWater3D(g, px + 1, py + 1, pw - 2, ph - 2, t, false, ripX, ripAmp, ripAge);
-      rBorder(g, px, py, pw, ph, 0xD8FFFFFF, 0x66757D8C);
-      g.fillGradient(px + 2, py + 1, px + pw - 2, py + 2, 0xAAFFFFFF, 0x18FFFFFF);
-      rGrad(g, px + 1, py + 1, sideW - 1, ph - 2, 0xD206080B, 0xC80D1017);
-      g.fillGradient(px + sideW, py + 6, px + sideW + 1, py + ph - 6, 0x77FFFFFF, 0x18FFFFFF);
+      int bgA = Math.round(ez * 176f), oy = py + off;
+      g.fillGradient(0, 0, this.width, this.height, (bgA << 24) | 0x030406, (Math.min(220, bgA + 22) << 24) | 0x080A10);
+      glass(g, px, oy, pw, ph, 0xF507090D, 0xF8131721, 0xE0FFFFFF, 0x6A757D8C);
+      water3D(g, px + 1, oy + 1, pw - 2, ph - 2, t, false, ripX, ripAmp, ripAge);
+      drawDrops(g, dt, oy);
+      rGrad(g, px + 1, oy + 1, sideW - 1, ph - 2, 0xD605070A, 0xCC0D1017);
+      g.fillGradient(px + sideW, oy + 6, px + sideW + 1, oy + ph - 6, 0x88FFFFFF, 0x18FFFFFF);
 
-      drawSide(g, mx, my, run);
-      drawHead(g);
-      switch (tab) { case SETTINGS -> drawSet(g, mx, my); case TUNING -> drawTun(g, mx, my); case LOGS -> drawLog(g); }
-      drawPills(g, mx, my);
+      drawSide(g, mx, my, run, off);
+      drawHead(g, off);
+      switch (tab) { case SETTINGS -> drawSet(g, off); case TUNING -> drawTun(g, mx, my, off); case LOGS -> drawLog(g, off); }
+      drawPills(g, mx, my, off);
 
       if (now < toastUntil && !toast.isEmpty()) {
-        int tw = txtW(this.textRenderer, toast, true) + 18, tx = px + (pw - tw) / 2, ty = Math.max(4, py - 19);
-        rFill(g, tx, ty, tw, 15, 0xF2FFFFFF);
-        drawTxt(g, this.textRenderer, toast, tx + 9, ty + 4, 0xFF080A0E, true);
+        int tw = txtW(this.textRenderer, toast, true) + 20, tx = px + (pw - tw) / 2, ty = Math.max(4, oy - 20);
+        rFill(g, tx + 1, ty + 2, tw, 15, 0x55000000); rFill(g, tx, ty, tw, 15, 0xF6FFFFFF);
+        drawTxt(g, this.textRenderer, toast, tx + 10, ty + 4, 0xFF07090D, true);
       }
     }
 
-    private void drawSide(DrawContext g, int mx, int my, boolean run) {
-      TextRenderer tr = this.textRenderer;
-      int lx = px + 10, ly = py + 10;
-      rFill(g, lx, ly, 16, 16, 0xFFF5F7FA); g.fill(lx + 4, ly + 4, lx + 12, ly + 12, 0xFF080A0E); g.fill(lx + 6, ly + 6, lx + 10, ly + 10, 0xFFFFFFFF);
+    private void drawDrops(DrawContext g, float dt, int oy) {
+      g.enableScissor(px + 1, oy + 1, px + pw - 1, oy + ph - 1);
+      for (int i = 0; i < 16; i++) {
+        if (dpL[i] <= 0f) continue;
+        dpVy[i] += 190f * dt; dpX[i] += dpVx[i] * dt; dpY[i] += dpVy[i] * dt; dpL[i] -= dt * 1.45f;
+        if (dpL[i] > 0.05f) { int dx = Math.round(dpX[i]), dy = Math.round(dpY[i]); g.fill(dx, dy, dx + 2, dy + 2, (Math.round(dpL[i] * 210f) << 24) | 0xFFFFFF); }
+      }
+      g.disableScissor();
+    }
+
+    private void drawSide(DrawContext g, int mx, int my, boolean run, int off) {
+      TextRenderer tr = this.textRenderer; int lx = px + 10, ly = py + 10 + off;
+      rFill(g, lx, ly, 16, 16, 0xFFF5F7FA); g.fill(lx + 4, ly + 4, lx + 12, ly + 12, 0xFF07090D); g.fill(lx + 6, ly + 6, lx + 10, ly + 10, 0xFFFFFFFF);
       drawTxtSh(g, tr, "SMART ATB", lx + 21, ly + 1, 0xFFFFFFFF, true);
       drawTxt(g, tr, "CLIENT 1.21.11", lx + 21, ly + 10, 0xFF8E97A8, false);
-
-      int bx = px + 8, by = py + 40, bw = sideW - 16, bh = 26;
-      boolean hb = in(mx, my, bx, by, bw, bh);
-      rFill(g, bx, by, bw, bh, hb ? 0xD01C2029 : 0xBC12151C);
-      rBorder(g, bx, by, bw, bh, run ? 0xCCFFFFFF : 0x44808896, 0x33606875);
+      int bx = px + 8, by = py + 40 + off, bw = sideW - 16, bh = 26;
+      rFill(g, bx, by, bw, bh, lerp(0xBC10131A, 0xD41D222C, botHov));
+      rBdr(g, bx, by, bw, bh, lerp(0x48808896, 0xD8FFFFFF, Math.max(botAnim, botHov * 0.6f)), 0x33606875);
       drawTxt(g, tr, run ? "CHAY" : "DUNG", bx + 7, by + 5, run ? 0xFFFFFFFF : 0xFFA0A8B8, true);
       drawTxt(g, tr, "F10", bx + 7, by + 15, 0xFF6E7685, false);
-      drawSwitch(g, bx + bw - 38, by + 5, botAnim, hb, botBurst);
-
-      int iy = Math.round(tabYAnim);
-      rFill(g, px + 8, iy, sideW - 16, 21, 0x2AFFFFFF);
-      g.fill(px + 8, iy + 4, px + 10, iy + 17, 0xFFFFFFFF);
-      List<LogLine> logs = readLogs();
-      drawTab(g, Tab.SETTINGS, "Cai Dat", mx, my);
-      drawTab(g, Tab.TUNING, "Tinh Chinh", mx, my);
-      drawTab(g, Tab.LOGS, logs.isEmpty() ? "Bao Loi" : ("Bao Loi (" + logs.size() + ")"), mx, my);
+      drawSw(g, bx + bw - 38, by + 5, botAnim, botHov, botBurst);
+      int iy = Math.round(tabYAnim) + off;
+      rGrad(g, px + 8, iy, sideW - 16, 21, 0x30FFFFFF, 0x16FFFFFF);
+      g.fill(px + 8, iy + 3, px + 10, iy + 18, 0xFFFFFFFF);
+      List<LogLine> logs = readLogsCached();
+      drawTab(g, Tab.SETTINGS, "Cai Dat", mx, my, off);
+      drawTab(g, Tab.TUNING, "Tinh Chinh", mx, my, off);
+      drawTab(g, Tab.LOGS, logs.isEmpty() ? "Bao Loi" : ("Bao Loi (" + logs.size() + ")"), mx, my, off);
     }
 
-    private void drawTab(DrawContext g, Tab t, String lbl, int mx, int my) {
-      int tx = px + 8, ty = tabY(t), tw = sideW - 16, th = 21;
-      boolean act = (tab == t), hov = in(mx, my, tx, ty, tw, th);
-      if (!act && hov) rFill(g, tx, ty, tw, th, 0x18FFFFFF);
-      drawTxt(g, this.textRenderer, lbl, tx + 9, ty + 6, act ? 0xFFFFFFFF : (hov ? 0xFFDCE2EC : 0xFF8C94A4), act);
+    private void drawTab(DrawContext g, Tab t, String lbl, int mx, int my, int off) {
+      int tx = px + 8, ty = tabY(t) + off, tw = sideW - 16, th = 21;
+      boolean act = (tab == t), hov = in(mx, my, tx, tabY(t), tw, th);
+      if (!act && hov) rFill(g, tx, ty, tw, th, 0x1AFFFFFF);
+      drawTxt(g, this.textRenderer, lbl, tx + 9, ty + 6, act ? 0xFFFFFFFF : (hov ? 0xFFE2E8F0 : 0xFF8C94A4), act);
     }
 
-    private void drawHead(DrawContext g) {
+    private void drawHead(DrawContext g, int off) {
       TextRenderer tr = this.textRenderer;
       String hd = switch (tab) { case SETTINGS -> "CAI DAT CHUC NANG"; case TUNING -> "TINH CHINH THONG SO"; case LOGS -> "NHAT KY & BAO LOI"; };
-      drawTxtSh(g, tr, hd, cx, py + 10, 0xFFFFFFFF, true);
+      drawTxtSh(g, tr, hd, cx, py + 10 + off, 0xFFFFFFFF, true);
       String sub = "F8: Menu  |  F9: EasyPlace  |  F10: AutoBuild";
-      drawTxt(g, tr, sub, cx + cw - txtW(tr, sub, false), py + 11, 0xFF848D9E, false);
-      g.fillGradient(cx, py + 24, cx + cw, py + 25, 0x99FFFFFF, 0x15FFFFFF);
+      drawTxt(g, tr, sub, cx + cw - txtW(tr, sub, false), py + 11 + off, 0xFF8892A4, false);
+      g.fillGradient(cx, py + 24 + off, cx + cw, py + 25 + off, 0xAAFFFFFF, 0x14FFFFFF);
     }
 
-    private void drawSet(DrawContext g, int mx, int my) {
+    private void drawSet(DrawContext g, int off) {
       TextRenderer tr = this.textRenderer;
       for (TCard tc : toggles) {
-        boolean hov = in(mx, my, tc.x(), tc.y(), tc.w(), tc.h());
-        float a = anims.getOrDefault(tc.k(), tc.g().getAsBoolean() ? 1f : 0f), br = bursts.getOrDefault(tc.k(), 0f);
-        rFill(g, tc.x(), tc.y(), tc.w(), tc.h(), hov ? 0xC81B1F28 : 0xAE0E1117);
-        rBorder(g, tc.x(), tc.y(), tc.w(), tc.h(), lerpCol(hov ? 0x669099AA : 0x35656D7D, 0xAAFFFFFF, a * 0.7f), 0x26505664);
-        if (a > 0.05f) g.fill(tc.x() + 1, tc.y() + 4, tc.x() + 3, tc.y() + tc.h() - 4, ((int) (a * 240f) << 24) | 0xFFFFFF);
+        int ty = tc.y() + off;
+        float a = anims.getOrDefault(tc.k(), tc.g().getAsBoolean() ? 1f : 0f), hv = hovA.getOrDefault(tc.k(), 0f), br = bursts.getOrDefault(tc.k(), 0f);
+        rFill(g, tc.x(), ty, tc.w(), tc.h(), lerp(0xB00C0F15, 0xCE1C212C, hv));
+        if (hv > 0.05f) g.fillGradient(tc.x() + 1, ty + 1, tc.x() + tc.w() - 1, ty + 3, (Math.round(hv * 42f) << 24) | 0xFFFFFF, 0x00FFFFFF);
+        rBdr(g, tc.x(), ty, tc.w(), tc.h(), lerp(lerp(0x36656D7D, 0x80AAB4C4, hv), 0xB8FFFFFF, a * 0.72f), 0x26505664);
+        if (a > 0.05f) g.fill(tc.x() + 1, ty + 4, tc.x() + 3, ty + tc.h() - 4, (Math.round(a * 245f) << 24) | 0xFFFFFF);
         boolean sd = tc.h() >= 22;
-        drawTxt(g, tr, tc.t(), tc.x() + 8, sd ? tc.y() + 3 : tc.y() + (tc.h() - 8) / 2, lerpCol(0xFFC4CBD8, 0xFFFFFFFF, a), true);
-        if (sd) drawTxt(g, tr, trim(tr, tc.d(), tc.w() - 80, false), tc.x() + 8, tc.y() + 13, 0xFF838C9E, false);
-        String st = a >= 0.5f ? "ON" : "OFF";
-        int swX = tc.x() + tc.w() - 40, swY = tc.y() + (tc.h() - 16) / 2;
-        drawTxt(g, tr, st, swX - txtW(tr, st, true) - 6, tc.y() + (tc.h() - 8) / 2, lerpCol(0xFF6B7280, 0xFFFFFFFF, a), true);
-        drawSwitch(g, swX, swY, a, hov, br);
+        drawTxt(g, tr, tc.t(), tc.x() + 8, sd ? ty + 3 : ty + (tc.h() - 8) / 2, lerp(0xFFC4CBD8, 0xFFFFFFFF, a), true);
+        if (sd) drawTxt(g, tr, trim(tr, tc.d(), tc.w() - 80, false), tc.x() + 8, ty + 13, 0xFF838C9E, false);
+        String st = a >= 0.5f ? "ON" : "OFF"; int swX = tc.x() + tc.w() - 40, swY = ty + (tc.h() - 16) / 2;
+        drawTxt(g, tr, st, swX - txtW(tr, st, true) - 6, ty + (tc.h() - 8) / 2, lerp(0xFF6B7280, 0xFFFFFFFF, a), true);
+        drawSw(g, swX, swY, a, hv, br);
       }
     }
 
-    private void drawTun(DrawContext g, int mx, int my) {
+    private void drawTun(DrawContext g, int mx, int my, int off) {
       TextRenderer tr = this.textRenderer;
       for (SCard sc : steppers) {
-        boolean hov = in(mx, my, sc.x(), sc.y(), sc.w(), sc.h());
-        rFill(g, sc.x(), sc.y(), sc.w(), sc.h(), hov ? 0xC81B1F28 : 0xAE0E1117);
-        rBorder(g, sc.x(), sc.y(), sc.w(), sc.h(), hov ? 0x88FFFFFF : 0x3A707888, 0x26505664);
-        drawTxt(g, tr, sc.t(), sc.x() + 8, sc.y() + 4, 0xFFFFFFFF, true);
-        drawTxt(g, tr, trim(tr, sc.d(), sc.w() - 104, false), sc.x() + 8, sc.y() + 14, 0xFF838C9E, false);
-        int bx = sc.x() + 8, by = sc.y() + sc.h() - 5, bw = sc.w() - 104, fw = Math.round(bw * MathHelper.clamp(sc.r(), 0f, 1f));
+        int sy = sc.y() + off; boolean hov = in(mx, my, sc.x(), sc.y(), sc.w(), sc.h());
+        rFill(g, sc.x(), sy, sc.w(), sc.h(), hov ? 0xCC1C212C : 0xB00C0F15);
+        rBdr(g, sc.x(), sy, sc.w(), sc.h(), hov ? 0x99FFFFFF : 0x3A707888, 0x26505664);
+        drawTxt(g, tr, sc.t(), sc.x() + 8, sy + 4, 0xFFFFFFFF, true);
+        drawTxt(g, tr, trim(tr, sc.d(), sc.w() - 104, false), sc.x() + 8, sy + 14, 0xFF838C9E, false);
+        int bx = sc.x() + 8, by = sy + sc.h() - 5, bw = sc.w() - 104, fw = Math.round(bw * MathHelper.clamp(sc.r(), 0f, 1f));
         g.fill(bx, by, bx + bw, by + 2, 0x553A404D);
         if (fw > 0) g.fillGradient(bx, by, bx + fw, by + 2, 0xFFFFFFFF, 0xFF9EA6B8);
         String v = sc.v().get();
-        drawTxt(g, tr, v, sc.x() + sc.w() - 48 - txtW(tr, v, true) / 2, sc.y() + (sc.h() - 8) / 2, 0xFFFFFFFF, true);
+        drawTxt(g, tr, v, sc.x() + sc.w() - 48 - txtW(tr, v, true) / 2, sy + (sc.h() - 8) / 2, 0xFFFFFFFF, true);
       }
     }
 
-    private void drawLog(DrawContext g) {
-      TextRenderer tr = this.textRenderer;
-      List<LogLine> logs = readLogs();
-      int sy = py + 32, sh = 17;
-      rFill(g, cx, sy, cw, sh, 0xC412161E); rBorder(g, cx, sy, cw, sh, 0x55FFFFFF, 0x22606875);
-      String sum = "Tong log: " + logs.size() + "  |  Y=" + (engine != null ? engine.getPlanner().getCurrentY() : 0)
-        + "  |  " + (engine != null ? trim(tr, engine.getStatus(), cw - 118, false) : "");
+    private void drawLog(DrawContext g, int off) {
+      TextRenderer tr = this.textRenderer; List<LogLine> logs = readLogsCached();
+      int sy = py + 32 + off, sh = 17;
+      rFill(g, cx, sy, cw, sh, 0xC811151D); rBdr(g, cx, sy, cw, sh, 0x58FFFFFF, 0x22606875);
+      String sum = "Tong log: " + logs.size() + "  |  Y=" + (engine != null ? engine.getPlanner().getCurrentY() : 0) + "  |  " + (engine != null ? trim(tr, engine.getStatus(), cw - 118, false) : "");
       drawTxt(g, tr, sum, cx + 7, sy + 5, 0xFFE5E9F0, false);
-
-      int by = sy + 21, bh = ph - (by - py) - 32;
-      rFill(g, cx, by, cw, bh, 0xC8080A0E); rBorder(g, cx, by, cw, bh, 0x448890A0, 0x22404652);
+      int by = sy + 21, bh = ph - (by - (py + off)) - 32;
+      rFill(g, cx, by, cw, bh, 0xCC07090D); rBdr(g, cx, by, cw, bh, 0x488890A0, 0x22404652);
       g.enableScissor(cx + 2, by + 2, cx + cw - 2, by + bh - 2);
       if (logs.isEmpty()) {
         String em = "Khong co loi nao - He thong dang chay em!";
         drawTxt(g, tr, em, cx + (cw - txtW(tr, em, false)) / 2, by + bh / 2 - 4, 0xFF8C94A4, false);
       } else {
-        int lh = 13, maxV = Math.max(1, (bh - 8) / lh);
-        scroll = Math.min(scroll, Math.max(0, logs.size() - maxV));
+        int lh = 13, maxV = Math.max(1, (bh - 8) / lh); scroll = Math.min(scroll, Math.max(0, logs.size() - maxV));
         int ly = by + 5;
         for (int i = scroll; i < Math.min(logs.size(), scroll + maxV + 1); i++) {
-          LogLine l = logs.get(logs.size() - 1 - i);
-          boolean err = "ERROR".equals(l.lv()), wrn = "WARN".equals(l.lv());
+          LogLine l = logs.get(logs.size() - 1 - i); boolean err = "ERROR".equals(l.lv()), wrn = "WARN".equals(l.lv());
           g.fill(cx + 6, ly + 1, cx + 8, ly + 10, err ? 0xFFFFFFFF : (wrn ? 0xFFB8C0CC : 0xFF5A6270));
           drawTxt(g, tr, trim(tr, l.tx(), cw - 18, false), cx + 12, ly + 2, err ? 0xFFFFFFFF : (wrn ? 0xFFD4DBE6 : 0xFF9AA3B2), err);
           ly += lh;
@@ -546,15 +562,15 @@ public final class AtbClientGui {
       g.disableScissor();
     }
 
-    private void drawPills(DrawContext g, int mx, int my) {
+    private void drawPills(DrawContext g, int mx, int my, int off) {
       TextRenderer tr = this.textRenderer;
       for (PBtn b : pills) {
-        boolean hov = in(mx, my, b.x(), b.y(), b.w(), b.h());
-        int fill = b.pri() ? (hov ? 0xFFFFFFFF : 0xFFE8ECF2) : (hov ? 0xCC262B36 : 0xB8161921);
-        int bdr = b.pri() ? 0xFFFFFFFF : (hov ? 0xAAFFFFFF : 0x44808896);
-        int tc = b.pri() ? 0xFF080A0E : (hov ? 0xFFFFFFFF : 0xFFD4DBE6);
-        rFill(g, b.x(), b.y(), b.w(), b.h(), fill); rBorder(g, b.x(), b.y(), b.w(), b.h(), bdr, bdr);
-        drawTxt(g, tr, b.l(), b.x() + (b.w() - txtW(tr, b.l(), b.pri())) / 2, b.y() + (b.h() - 8) / 2, tc, b.pri());
+        int by = b.y() + off; boolean hov = in(mx, my, b.x(), b.y(), b.w(), b.h());
+        int fill = b.pri() ? (hov ? 0xFFFFFFFF : 0xFFEAEEF5) : (hov ? 0xD2282E3A : 0xBC151922);
+        int bdr = b.pri() ? 0xFFFFFFFF : (hov ? 0xB8FFFFFF : 0x48808896);
+        int tc = b.pri() ? 0xFF07090D : (hov ? 0xFFFFFFFF : 0xFFD4DBE6);
+        rFill(g, b.x(), by, b.w(), b.h(), fill); rBdr(g, b.x(), by, b.w(), b.h(), bdr, bdr);
+        drawTxt(g, tr, b.l(), b.x() + (b.w() - txtW(tr, b.l(), b.pri())) / 2, by + (b.h() - 8) / 2, tc, b.pri());
       }
     }
   }
