@@ -51,19 +51,16 @@ public final class AtbPathfinder {
     long now = System.currentTimeMillis();
     BlockPos start = resolveSafeStart(world, player);
     Set<BlockPos> goals = new HashSet<>();
-    for (int dy = -1; dy <= 1; dy++) {
-      for (int dx = -1; dx <= 1; dx++) {
+    for (int dy = -1; dy <= 1; dy++)
+      for (int dx = -1; dx <= 1; dx++)
         for (int dz = -1; dz <= 1; dz++) {
           BlockPos cand = dest.add(dx, dy, dz);
           if (cand.getSquaredDistance(dest) <= 1.5 && canStandBasic(world, cand)) goals.add(cand);
         }
-      }
-    }
     if (goals.isEmpty()) return List.of();
     int minY = Math.min(start.getY(), dest.getY()) - 3;
     List<BlockPos> dry = searchGoals(world, start, goals, minY, dest.getY() - 2, true, false, maxSteps, now);
-    if (!dry.isEmpty()) return dry;
-    return searchGoals(world, start, goals, minY, dest.getY() - 2, true, true, maxSteps, now);
+    return !dry.isEmpty() ? dry : searchGoals(world, start, goals, minY, dest.getY() - 2, true, true, maxSteps, now);
   }
 
   public List<BlockPos> findPathToPlace(ClientWorld w, ClientPlayerEntity p, BlockPos s, BlockPos t, BlockState e, boolean nb, boolean na, int y, boolean rl) {
@@ -95,58 +92,81 @@ public final class AtbPathfinder {
     boolean strictLegit = requireLegitSpot || onlyLegitGate;
     boolean wantAbove = !needsBreak && !needsAdjust;
 
-    Set<BlockPos> topDry = new HashSet<>(), topWet = new HashSet<>(), anyDry = new HashSet<>(), anyWet = new HashSet<>();
-    collectGoalSpots(world, player, safeStart, target, expected, needsBreak, needsAdjust, reach, strictLegit, now, topDry, topWet, anyDry, anyWet);
+    Set<BlockPos> topLegitDry = new HashSet<>(), anyLegitDry = new HashSet<>(), legitWet = new HashSet<>();
+    Set<BlockPos> topSpoofDry = new HashSet<>(), spoofAll = new HashSet<>();
+    collectGoalSpots(world, player, safeStart, target, expected, needsBreak, needsAdjust, reach, now,
+      topLegitDry, anyLegitDry, legitWet, topSpoofDry, spoofAll);
 
     int flexMinY = Math.min(safeStart.getY(), buildLayerY) - 2;
-    if (wantAbove) {
+
+    if (wantAbove && !topLegitDry.isEmpty()) {
       if (safeStart.getY() >= buildLayerY + 1) {
-        if (!topDry.isEmpty()) { List<BlockPos> p = searchGoals(world, safeStart, topDry, buildLayerY + 1, buildLayerY, true, false, 3500, now); if (!p.isEmpty()) return p; }
-        Set<BlockPos> allTop = union(topDry, topWet);
-        if (!allTop.isEmpty()) { List<BlockPos> p = searchGoals(world, safeStart, allTop, buildLayerY + 1, buildLayerY, true, true, 4000, now); if (!p.isEmpty()) return p; }
+        List<BlockPos> p = searchGoals(world, safeStart, topLegitDry, buildLayerY + 1, buildLayerY, true, false, 4000, now);
+        if (!p.isEmpty()) return p;
       }
-      if (!topDry.isEmpty()) { List<BlockPos> p = searchGoals(world, safeStart, topDry, flexMinY, buildLayerY, true, false, 5000, now); if (!p.isEmpty()) return p; }
-      Set<BlockPos> allTop = union(topDry, topWet);
-      if (!allTop.isEmpty()) { List<BlockPos> p = searchGoals(world, safeStart, allTop, flexMinY, buildLayerY, true, true, 6000, now); if (!p.isEmpty()) return p; }
-      if (aboveOnly) return List.of();
+      List<BlockPos> p = searchGoals(world, safeStart, topLegitDry, flexMinY, buildLayerY, true, false, 5500, now);
+      if (!p.isEmpty()) return p;
     }
 
-    Set<BlockPos> dryAll = union(topDry, anyDry);
-    if (!dryAll.isEmpty()) { List<BlockPos> p = searchGoals(world, safeStart, dryAll, flexMinY, buildLayerY, true, false, 5000, now); if (!p.isEmpty()) return p; }
-    Set<BlockPos> every = union(dryAll, union(topWet, anyWet));
-    return every.isEmpty() ? List.of() : searchGoals(world, safeStart, every, flexMinY, buildLayerY, true, true, 6500, now);
+    if (!aboveOnly) {
+      Set<BlockPos> allLegitDry = union(topLegitDry, anyLegitDry);
+      if (!allLegitDry.isEmpty()) {
+        List<BlockPos> p = searchGoals(world, safeStart, allLegitDry, flexMinY, buildLayerY, true, false, 6000, now);
+        if (!p.isEmpty()) return p;
+      }
+      Set<BlockPos> allLegit = union(allLegitDry, legitWet);
+      if (!allLegit.isEmpty()) {
+        List<BlockPos> p = searchGoals(world, safeStart, allLegit, flexMinY, buildLayerY, true, true, 6500, now);
+        if (!p.isEmpty()) return p;
+      }
+    }
+
+    if (strictLegit) return List.of();
+
+    if (wantAbove && !topSpoofDry.isEmpty()) {
+      if (safeStart.getY() >= buildLayerY + 1) {
+        List<BlockPos> p = searchGoals(world, safeStart, topSpoofDry, buildLayerY + 1, buildLayerY, true, false, 3500, now);
+        if (!p.isEmpty()) return p;
+      }
+      List<BlockPos> p = searchGoals(world, safeStart, topSpoofDry, flexMinY, buildLayerY, true, false, 5000, now);
+      if (!p.isEmpty()) return p;
+    }
+    if (aboveOnly) return List.of();
+    return spoofAll.isEmpty() ? List.of() : searchGoals(world, safeStart, spoofAll, flexMinY, buildLayerY, true, true, 6500, now);
   }
 
   private void collectGoalSpots(
     ClientWorld w, ClientPlayerEntity p, BlockPos start, BlockPos target, BlockState exp,
-    boolean needsBreak, boolean needsAdjust, double reach, boolean strictLegit, long now,
-    Set<BlockPos> topDry, Set<BlockPos> topWet, Set<BlockPos> anyDry, Set<BlockPos> anyWet
+    boolean needsBreak, boolean needsAdjust, double reach, long now,
+    Set<BlockPos> topLegitDry, Set<BlockPos> anyLegitDry, Set<BlockPos> legitWet,
+    Set<BlockPos> topSpoofDry, Set<BlockPos> spoofAll
   ) {
     int r = (int) Math.ceil(reach);
     double maxD2 = (reach + 0.65) * (reach + 0.65);
-    boolean preferWideAngle = !needsBreak && !needsAdjust && AtbSpoofPipeline.isHorizontalFull6(exp);
-    List<BlockPos> cands = new ArrayList<>(64);
+    boolean directional = !needsBreak && !needsAdjust && AtbSpoofPipeline.needsOrientation(exp);
+    List<BlockPos> cands = new ArrayList<>(96);
     for (int dy = 1; dy <= 2; dy++) collectRing(w, target, dy, r, maxD2, now, cands);
     for (int dy = 0; dy >= -1; dy--) collectRing(w, target, dy, r, maxD2, now, cands);
 
-    cands.sort(Comparator.comparingDouble(c -> {
-      double penalty = (c.getY() >= target.getY() + 1 ? 0.0 : 100.0);
-      if (preferWideAngle && c.getY() >= target.getY() + 1) {
-        double h2 = Math.pow(c.getX() - target.getX(), 2) + Math.pow(c.getZ() - target.getZ(), 2);
-        if (h2 < 2.2) penalty += 18.0;
-      }
-      return penalty + c.getSquaredDistance(start);
-    }));
+    cands.sort(Comparator.comparingDouble(c -> (c.getY() >= target.getY() + 1 ? 0.0 : 40.0) + c.getSquaredDistance(start)));
 
     int evals = 0;
+    int maxEvals = directional ? 180 : 56;
     for (BlockPos cand : cands) {
-      if (topDry.size() >= 10 && cand.getY() >= target.getY() + 1) continue;
-      if (++evals > 48 && (!topDry.isEmpty() || !anyDry.isEmpty())) break;
+      if (topLegitDry.size() >= 10 && cand.getY() >= target.getY() + 1) continue;
+      if (++evals > maxEvals && (!topLegitDry.isEmpty() || !anyLegitDry.isEmpty())) break;
       int q = AtbEasyPlace.evalStandSpot(w, p, cand, target, exp, needsBreak, needsAdjust, reach);
-      if (q == 0 || (strictLegit && q < 2)) continue;
+      if (q == 0) continue;
       boolean wet = hasFluid(w, cand);
-      if (cand.getY() >= target.getY() + 1) { if (wet) topWet.add(cand); else topDry.add(cand); }
-      else { if (wet) anyWet.add(cand); else anyDry.add(cand); }
+      boolean above = cand.getY() >= target.getY() + 1;
+      if (q == 2) {
+        if (wet) legitWet.add(cand);
+        else if (above) topLegitDry.add(cand);
+        else anyLegitDry.add(cand);
+      } else {
+        if (!wet && above) topSpoofDry.add(cand);
+        spoofAll.add(cand);
+      }
     }
   }
 
