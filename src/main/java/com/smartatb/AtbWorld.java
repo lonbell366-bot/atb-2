@@ -129,7 +129,7 @@ public final class AtbWorld {
     private boolean canStartEdgePeek(ClientPlayerEntity p, BlockPos targetPos) {
       if (p == null || targetPos == null) return false;
       return p.getBlockPos().getY() == targetPos.getY() + 1
-        && p.getBlockPos().getSquaredDistance(targetPos) <= 5.5;
+        && p.getBlockPos().getSquaredDistance(targetPos) <= 2.5;
     }
 
     private void handleSelect(MinecraftClient c, ClientPlayerEntity p, long now) {
@@ -230,7 +230,8 @@ public final class AtbWorld {
           peekMs = now; state = State.EDGE_PEEK;
         } else if (repath < 3) {
           repath++;
-          path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), task.pos(), task.expected(), task.needsBreak(), task.needsAdjust(), planner.getCurrentY(), wantLegit);
+          BlockPos safePos = AtbPathfinder.resolveSafeStart(c.world, p);
+          path = pathfinder.findPathToPlace(c.world, p, safePos, task.pos(), task.expected(), task.needsBreak(), task.needsAdjust(), planner.getCurrentY(), wantLegit);
           pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
           if (path.isEmpty() || pathIdx >= path.size()) failTask(task.pos());
         } else {
@@ -240,7 +241,7 @@ public final class AtbWorld {
         return;
       }
 
-      if (now - moveChkMs > 1050L) {
+      if (now - moveChkMs > 1150L) {
         double moved = Math.hypot(p.getX() - lastX, p.getZ() - lastZ);
         moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
         if (moved < 0.20) {
@@ -252,7 +253,8 @@ public final class AtbWorld {
           if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
           if (repath < 3) {
             repath++;
-            path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), task.pos(), task.expected(), task.needsBreak(), task.needsAdjust(), planner.getCurrentY(), wantLegit);
+            BlockPos safePos = AtbPathfinder.resolveSafeStart(c.world, p);
+            path = pathfinder.findPathToPlace(c.world, p, safePos, task.pos(), task.expected(), task.needsBreak(), task.needsAdjust(), planner.getCurrentY(), wantLegit);
             pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
             if (!path.isEmpty() && pathIdx < path.size()) return;
           }
@@ -550,9 +552,10 @@ public final class AtbWorld {
         AtbMovement.releaseMoveKeys(c); enterAim(); return;
       }
 
+      BlockPos safeStart = AtbPathfinder.resolveSafeStart(c.world, p);
       if (loaded && !t.needsBreak() && !t.needsAdjust() && !standingAbove) {
         List<BlockPos> climbPath = pathfinder.findPathAboveOnly(
-          c.world, p, p.getBlockPos(), t.pos(), t.expected(), false, false, planner.getCurrentY(), wantLegit
+          c.world, p, safeStart, t.pos(), t.expected(), false, false, planner.getCurrentY(), wantLegit
         );
         int climbIdx = AtbMovement.skipCurrentPosIndex(climbPath, p.getBlockPos());
         if (!climbPath.isEmpty() && climbIdx < climbPath.size()) {
@@ -568,8 +571,7 @@ public final class AtbWorld {
         }
       }
 
-      if (loaded && !t.needsBreak() && !t.needsAdjust() && canStartEdgePeek(p, t.pos())
-        && p.getBlockPos().getSquaredDistance(t.pos()) <= 2.25) {
+      if (loaded && !t.needsBreak() && !t.needsAdjust() && canStartEdgePeek(p, t.pos())) {
         AtbMovement.releaseMoveKeys(c);
         AtbMovement.setSneak(c, true);
         peekMs = now;
@@ -579,7 +581,7 @@ public final class AtbWorld {
 
       rotator.cancel();
       if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
-      path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), t.pos(), t.expected(), t.needsBreak(), t.needsAdjust(), planner.getCurrentY(), wantLegit);
+      path = pathfinder.findPathToPlace(c.world, p, safeStart, t.pos(), t.expected(), t.needsBreak(), t.needsAdjust(), planner.getCurrentY(), wantLegit);
       pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
       moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
       if (path.isEmpty() || pathIdx >= path.size()) {
