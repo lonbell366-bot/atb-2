@@ -172,11 +172,7 @@ public final class AtbMovement {
       if (visible == null) return false;
       rotator.cancel();
       snapAimExactGcd(c, p, visible.getPos());
-      end = eye.add(p.getRotationVec(1.0f).multiply(rayReach));
-      hit = c.world.raycast(
-        new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, p)
-      );
-      if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(targetPos)) return false;
+      return false;
     }
 
     ActionResult res;
@@ -201,12 +197,13 @@ public final class AtbMovement {
     double rayReach = Math.min(4.25, Math.max(4.05, Config.get().maxPlaceReach));
     BlockHitResult hit = rotator.verifyLegitRaycast(c, plan.supportPos(), plan.supportFace(), rayReach);
 
-    if (hit == null && AtbEasyPlace.hitsExactFace(c.world, p, p.getEyePos(), plan.hitPoint(), plan.supportPos(), plan.supportFace(), rayReach)) {
-      rotator.cancel();
-      snapAimExactGcd(c, p, plan.hitPoint());
-      hit = rotator.verifyLegitRaycast(c, plan.supportPos(), plan.supportFace(), rayReach);
+    if (hit == null) {
+      if (AtbEasyPlace.hitsExactFace(c.world, p, p.getEyePos(), plan.hitPoint(), plan.supportPos(), plan.supportFace(), rayReach)) {
+        rotator.cancel();
+        snapAimExactGcd(c, p, plan.hitPoint());
+      }
+      return false;
     }
-    if (hit == null) return false;
 
     boolean gateOnly = AtbEasyPlace.isNoSpoofGate(expected);
     boolean needsDir = !plan.isFluidPlace() && AtbSpoofPipeline.needsOrientation(expected);
@@ -235,7 +232,7 @@ public final class AtbMovement {
 
   public static boolean isPlayerStopped(ClientPlayerEntity player) {
     Vec3d v = player.getVelocity();
-    return Math.hypot(v.x, v.z) < 0.045;
+    return Math.hypot(v.x, v.z) < 0.025;
   }
 
   public static int skipCurrentPosIndex(List<BlockPos> p, BlockPos feet) {
@@ -265,8 +262,7 @@ public final class AtbMovement {
         BlockPos nxt = path.get(idx + 1);
         double vx = (nxt.getX() + 0.5) - cx, vz = (nxt.getZ() + 0.5) - cz;
         double px = p.getX() - cx, pz = p.getZ() - cz;
-        double dot = px * vx + pz * vz;
-        if (dot > 0.05 && AtbPathfinder.hasSafeDryLine(mc.world, p.getX(), p.getZ(), nxt.getX() + 0.5, nxt.getZ() + 0.5, playerY)) {
+        if ((px * vx + pz * vz) > 0.05 && AtbPathfinder.hasSafeDryLine(mc.world, p.getX(), p.getZ(), nxt.getX() + 0.5, nxt.getZ() + 0.5, playerY)) {
           idx++;
           continue;
         }
@@ -423,8 +419,7 @@ public final class AtbMovement {
     MinecraftClient c, ClientPlayerEntity p, double dirX, double dirZ, double distToNode
   ) {
     if (c.world == null) return false;
-    double y1 = p.getY() - 0.25;
-    double px = p.getX(), pz = p.getZ();
+    double y1 = p.getY() - 0.25, px = p.getX(), pz = p.getZ();
     if (isAirFloor(c, px, y1, pz)) return true;
     if (isAirFloor(c, px + 0.26, y1, pz + 0.26) || isAirFloor(c, px - 0.26, y1, pz + 0.26)
       || isAirFloor(c, px + 0.26, y1, pz - 0.26) || isAirFloor(c, px - 0.26, y1, pz - 0.26)) {
