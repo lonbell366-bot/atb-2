@@ -34,16 +34,13 @@ public final class AtbLitematica {
     } catch (Throwable ignored) { return null; }
   }
 
-  public static boolean tryAdvanceSingleLayer(MinecraftClient client, int nextY) {
-    return false;
-  }
+  public static boolean tryAdvanceSingleLayer(MinecraftClient client, int nextY) { return false; }
 
   public static Optional<SyncedSchematic> readActiveSchematic(MinecraftClient client) {
     World sw = getSchematicWorld();
     if (sw == null || client.player == null) return Optional.empty();
     Map<BlockPos, BlockState> blocks = new HashMap<>();
     String name = "Litematica";
-
     try {
       Object pm = Class.forName("fi.dy.masa.litematica.data.DataManager").getMethod("getSchematicPlacementManager").invoke(null);
       Object allObj = pm.getClass().getMethod("getAllSchematicsPlacements").invoke(pm);
@@ -52,25 +49,15 @@ public final class AtbLitematica {
           boolean enabled = true;
           try { enabled = Boolean.TRUE.equals(p.getClass().getMethod("isEnabled").invoke(p)); } catch (Throwable ignored) {}
           if (!enabled) continue;
-          try {
-            Object n = p.getClass().getMethod("getName").invoke(p);
-            if (n instanceof String s && !s.isBlank()) name = s;
-          } catch (Throwable ignored) {}
-
-          List<BlockPos[]> boxes = extractPlacementBoxes(p);
-          for (BlockPos[] box : boxes) {
-            scanBox(sw, box[0], box[1], blocks);
-          }
+          try { Object n = p.getClass().getMethod("getName").invoke(p); if (n instanceof String s && !s.isBlank()) name = s; } catch (Throwable ignored) {}
+          for (BlockPos[] box : extractPlacementBoxes(p)) scanBox(sw, box[0], box[1], blocks);
         }
       }
     } catch (Throwable ignored) {}
-
     if (blocks.isEmpty()) {
       BlockPos c = client.player.getBlockPos();
       int r = 96;
-      BlockPos p1 = new BlockPos(c.getX() - r, sw.getBottomY(), c.getZ() - r);
-      BlockPos p2 = new BlockPos(c.getX() + r, sw.getTopYInclusive(), c.getZ() + r);
-      scanBox(sw, p1, p2, blocks);
+      scanBox(sw, new BlockPos(c.getX() - r, sw.getBottomY(), c.getZ() - r), new BlockPos(c.getX() + r, sw.getTopYInclusive(), c.getZ() + r), blocks);
     }
     return blocks.isEmpty() ? Optional.empty() : Optional.of(new SyncedSchematic(name, blocks));
   }
@@ -81,12 +68,11 @@ public final class AtbLitematica {
       for (Method m : placement.getClass().getMethods()) {
         if (!m.getName().contains("SubRegionBox")) continue;
         Object res = null;
-        if (m.getParameterCount() == 0) {
-          res = m.invoke(placement);
-        } else if (m.getParameterCount() == 1 && m.getParameterTypes()[0].isEnum()) {
-          Object[] constants = m.getParameterTypes()[0].getEnumConstants();
-          Object chosen = constants[0];
-          for (Object c : constants) {
+        if (m.getParameterCount() == 0) res = m.invoke(placement);
+        else if (m.getParameterCount() == 1 && m.getParameterTypes()[0].isEnum()) {
+          Object[] cs = m.getParameterTypes()[0].getEnumConstants();
+          Object chosen = cs[0];
+          for (Object c : cs) {
             String cn = String.valueOf(c).toUpperCase(Locale.ROOT);
             if (cn.contains("PLACEMENT_ENABLED") || cn.equals("BOTH")) { chosen = c; break; }
           }
@@ -96,25 +82,15 @@ public final class AtbLitematica {
         if (!out.isEmpty()) return out;
       }
     } catch (Throwable ignored) {}
-
     for (String mName : new String[]{"getEnclosingBox", "getEclosingBox"}) {
-      try {
-        Object enc = placement.getClass().getMethod(mName).invoke(placement);
-        collectBoxPairs(enc, out);
-        if (!out.isEmpty()) return out;
-      } catch (Throwable ignored) {}
+      try { collectBoxPairs(placement.getClass().getMethod(mName).invoke(placement), out); if (!out.isEmpty()) return out; } catch (Throwable ignored) {}
     }
-
     try {
       Object oriObj = placement.getClass().getMethod("getOrigin").invoke(placement);
       Object schObj = placement.getClass().getMethod("getSchematic").invoke(placement);
-      if (oriObj instanceof BlockPos ori && schObj != null) {
-        Object szObj = schObj.getClass().getMethod("getTotalSize").invoke(schObj);
-        if (szObj instanceof Vec3i sz) {
-          int pad = Math.max(Math.abs(sz.getX()), Math.abs(sz.getZ())) + 4;
-          int h = Math.abs(sz.getY()) + 4;
-          out.add(new BlockPos[]{ori.add(-pad, -4, -pad), ori.add(pad, h, pad)});
-        }
+      if (oriObj instanceof BlockPos ori && schObj != null && schObj.getClass().getMethod("getTotalSize").invoke(schObj) instanceof Vec3i sz) {
+        int pad = Math.max(Math.abs(sz.getX()), Math.abs(sz.getZ())) + 4, h = Math.abs(sz.getY()) + 4;
+        out.add(new BlockPos[]{ori.add(-pad, -4, -pad), ori.add(pad, h, pad)});
       }
     } catch (Throwable ignored) {}
     return out;
@@ -122,43 +98,31 @@ public final class AtbLitematica {
 
   private static void collectBoxPairs(Object obj, List<BlockPos[]> out) {
     if (obj == null) return;
-    if (obj instanceof Map<?, ?> mp) {
-      for (Object v : mp.values()) collectBoxPairs(v, out);
-      return;
-    }
-    if (obj instanceof Collection<?> col) {
-      for (Object v : col) collectBoxPairs(v, out);
-      return;
-    }
-    BlockPos p1 = tryPos(obj, "getPos1", "pos1");
-    BlockPos p2 = tryPos(obj, "getPos2", "pos2");
+    if (obj instanceof Map<?, ?> mp) { for (Object v : mp.values()) collectBoxPairs(v, out); return; }
+    if (obj instanceof Collection<?> col) { for (Object v : col) collectBoxPairs(v, out); return; }
+    BlockPos p1 = tryPos(obj, "getPos1", "pos1"), p2 = tryPos(obj, "getPos2", "pos2");
     if (p1 != null && p2 != null) out.add(new BlockPos[]{p1, p2});
   }
 
   private static void scanBox(World w, BlockPos p1, BlockPos p2, Map<BlockPos, BlockState> out) {
     if (p1 == null || p2 == null) return;
     int x1 = Math.min(p1.getX(), p2.getX()), x2 = Math.max(p1.getX(), p2.getX());
-    int y1 = Math.max(w.getBottomY(), Math.min(p1.getY(), p2.getY()));
-    int y2 = Math.min(w.getTopYInclusive(), Math.max(p1.getY(), p2.getY()));
+    int y1 = Math.max(w.getBottomY(), Math.min(p1.getY(), p2.getY())), y2 = Math.min(w.getTopYInclusive(), Math.max(p1.getY(), p2.getY()));
     int z1 = Math.min(p1.getZ(), p2.getZ()), z2 = Math.max(p1.getZ(), p2.getZ());
     if (y1 > y2 || (long) (x2 - x1 + 1) * (y2 - y1 + 1) * (z2 - z1 + 1) > 16_000_000L) return;
-
-    int cx1 = x1 >> 4, cx2 = x2 >> 4, cz1 = z1 >> 4, cz2 = z2 >> 4;
     BlockPos.Mutable m = new BlockPos.Mutable();
-    for (int cx = cx1; cx <= cx2; cx++) {
-      for (int cz = cz1; cz <= cz2; cz++) {
+    for (int cx = x1 >> 4; cx <= (x2 >> 4); cx++) {
+      for (int cz = z1 >> 4; cz <= (z2 >> 4); cz++) {
         if (!w.isChunkLoaded(cx, cz)) continue;
         int bx1 = Math.max(x1, cx << 4), bx2 = Math.min(x2, (cx << 4) + 15);
         int bz1 = Math.max(z1, cz << 4), bz2 = Math.min(z2, (cz << 4) + 15);
-        for (int y = y1; y <= y2; y++) {
-          for (int x = bx1; x <= bx2; x++) {
+        for (int y = y1; y <= y2; y++)
+          for (int x = bx1; x <= bx2; x++)
             for (int z = bz1; z <= bz2; z++) {
               m.set(x, y, z);
               BlockState st = w.getBlockState(m);
               if (!st.isAir()) out.put(m.toImmutable(), st);
             }
-          }
-        }
       }
     }
   }
@@ -198,14 +162,22 @@ public final class AtbLitematica {
     private String loadedName = "Chua load";
     private BlockPos lastDonePos = null;
     private BlockState lastDoneState = null;
+    private double cachedProgressPct = 0.0;
+    private long lastProgressCalcMs = 0L;
 
     public void load(String name, Map<BlockPos, BlockState> blocks) {
       layers.clear(); map.clear(); failCounts.clear(); deferred.clear();
       layerCoarseOcc.clear(); layerExactXZ.clear(); occBuiltY = Integer.MIN_VALUE;
       lastDonePos = null; lastDoneState = null; lastSweepDx = 0; lastSweepDz = 0;
+      cachedProgressPct = 0.0; lastProgressCalcMs = 0L;
       map.putAll(blocks); loadedName = name;
       for (BlockPos p : blocks.keySet()) layers.computeIfAbsent(p.getY(), k -> new PosList()).add(p);
       if (!layers.isEmpty()) { currentY = layers.firstKey(); maxY = layers.lastKey(); }
+    }
+
+    public void pruneStale(long now) {
+      deferred.entrySet().removeIf(e -> now >= e.getValue());
+      failCounts.entrySet().removeIf(e -> !deferred.containsKey(e.getKey()) && e.getValue() <= 2);
     }
 
     public boolean isLoaded() { return !map.isEmpty(); }
@@ -233,6 +205,7 @@ public final class AtbLitematica {
         if (dx != 0 || dz != 0) { lastSweepDx = dx; lastSweepDz = dz; }
       }
       lastDonePos = pos; lastDoneState = state;
+      if (!map.isEmpty()) cachedProgressPct = Math.min(100.0, cachedProgressPct + (100.0 / map.size()));
     }
 
     private List<BlockPos> layerList(int y) { PosList l = layers.get(y); return l != null ? l : List.of(); }
@@ -421,7 +394,10 @@ public final class AtbLitematica {
       while (scanY != null && scanY <= maxY) {
         int y = scanY;
         ensureLayerOccupancy(y);
-        List<Task> closeReady = new ArrayList<>(), walkReady = new ArrayList<>(), walkDelayed = new ArrayList<>();
+        Task bestClose = null, bestWalk = null, bestDelayed = null;
+        int minCloseP = 99, minWalkP = 99, minDelP = 99;
+        double bestCloseSc = Double.MAX_VALUE, bestWalkSc = Double.MAX_VALUE;
+        long bestDelSc = Long.MAX_VALUE;
         boolean unfinished = false, hasOrderableMissing = false;
         BlockPos nearestUnloaded = null;
         double unloadedD2 = Double.MAX_VALUE;
@@ -454,13 +430,30 @@ public final class AtbLitematica {
             if (water && act.isAir() && !hasAnySupportNeighbor(world, pos)) continue;
           }
 
-          Task t = new Task(pos, exp, adjust ? Phase.MAIN : classify(exp, act), needsBreak, adjust);
+          Phase ph = adjust ? Phase.MAIN : classify(exp, act);
+          Task t = new Task(pos, exp, ph, needsBreak, adjust);
           boolean isDef = deferred.getOrDefault(pos, 0L) > now;
-          boolean reqLegit = !t.needsBreak() && !t.needsAdjust() && (AtbEasyPlace.isStrictNoSpoof(exp) || AtbSpoofPipeline.prefersLegitStandSpot(exp));
-          boolean readyHere = reqLegit ? AtbMovement.isLegitNoSpoofNow(client, player, t, easyPlace) : AtbMovement.canPlaceNow(client, player, t, easyPlace);
-          if (!isDef && readyHere) closeReady.add(t);
-          else if (!isDef) walkReady.add(t);
-          else walkDelayed.add(t);
+          boolean reqLegit = !needsBreak && !adjust && (AtbEasyPlace.isStrictNoSpoof(exp) || AtbSpoofPipeline.prefersLegitStandSpot(exp));
+          boolean readyHere = !isDef && (reqLegit ? AtbMovement.isLegitNoSpoofNow(client, player, t, easyPlace) : AtbMovement.canPlaceNow(client, player, t, easyPlace));
+
+          if (readyHere) {
+            if (ph.prio < minCloseP) { minCloseP = ph.prio; bestClose = t; bestCloseSc = scoreTask(client, player, easyPlace, t, pPos, true, y); }
+            else if (ph.prio == minCloseP) {
+              double sc = scoreTask(client, player, easyPlace, t, pPos, true, y);
+              if (sc < bestCloseSc) { bestCloseSc = sc; bestClose = t; }
+            }
+          } else if (!isDef) {
+            if (bestClose == null) {
+              if (ph.prio < minWalkP) { minWalkP = ph.prio; bestWalk = t; bestWalkSc = scoreTask(client, player, easyPlace, t, pPos, false, y); }
+              else if (ph.prio == minWalkP) {
+                double sc = scoreTask(client, player, easyPlace, t, pPos, false, y);
+                if (sc < bestWalkSc) { bestWalkSc = sc; bestWalk = t; }
+              }
+            }
+          } else if (bestClose == null && bestWalk == null) {
+            long ds = deferred.getOrDefault(pos, 0L) + Math.round(Math.sqrt(pos.getSquaredDistance(pPos)) * 10.0);
+            if (ph.prio < minDelP || (ph.prio == minDelP && ds < bestDelSc)) { minDelP = ph.prio; bestDelSc = ds; bestDelayed = t; }
+          }
         }
 
         if (!unfinished) {
@@ -472,22 +465,9 @@ public final class AtbLitematica {
           }
           scanY = layers.higherKey(y); continue;
         }
-        if (!closeReady.isEmpty()) {
-          currentY = y;
-          int minP = closeReady.stream().mapToInt(t -> t.phase.prio).min().orElse(0);
-          return closeReady.stream().filter(t -> t.phase.prio == minP).min(Comparator.comparingDouble(t -> scoreTask(client, player, easyPlace, t, pPos, true, y)));
-        }
-        if (!walkReady.isEmpty()) {
-          currentY = y;
-          int minP = walkReady.stream().mapToInt(t -> t.phase.prio).min().orElse(0);
-          return walkReady.stream().filter(t -> t.phase.prio == minP).min(Comparator.comparingDouble(t -> scoreTask(client, player, easyPlace, t, pPos, false, y)));
-        }
-        if (!walkDelayed.isEmpty()) {
-          currentY = y;
-          int minP = walkDelayed.stream().mapToInt(t -> t.phase.prio).min().orElse(0);
-          return walkDelayed.stream().filter(t -> t.phase.prio == minP).min(Comparator.comparingLong(t ->
-            deferred.getOrDefault(t.pos, 0L) + Math.round(Math.sqrt(t.pos.getSquaredDistance(pPos)) * 10.0)));
-        }
+        if (bestClose != null) { currentY = y; return Optional.of(bestClose); }
+        if (bestWalk != null) { currentY = y; return Optional.of(bestWalk); }
+        if (bestDelayed != null) { currentY = y; return Optional.of(bestDelayed); }
         if (nearestUnloaded != null) { currentY = y; return Optional.of(new Task(nearestUnloaded, map.get(nearestUnloaded), Phase.MAIN, false, false)); }
         if (hasOrderableMissing) { currentY = y; return Optional.empty(); }
         scanY = layers.higherKey(y);
@@ -540,6 +520,7 @@ public final class AtbLitematica {
     }
 
     public static boolean isMatch(BlockState a, BlockState e) {
+      if (a == e) return true;
       if (e.isOf(Blocks.WATER) || e.isOf(Blocks.LAVA)) return !isStillFluid(e) || (a.getBlock() == e.getBlock() && isStillFluid(a));
       if (!AtbSpoofPipeline.matchesOrientation(a, e)) return false;
       if (e.contains(Properties.WATERLOGGED) && a.contains(Properties.WATERLOGGED) && a.get(Properties.WATERLOGGED) != e.get(Properties.WATERLOGGED)) return false;
@@ -549,12 +530,16 @@ public final class AtbLitematica {
 
     public double getProgressPercent(ClientWorld world) {
       if (map.isEmpty() || world == null) return 0.0;
+      long now = System.currentTimeMillis();
+      if (now - lastProgressCalcMs < 1000L) return cachedProgressPct;
+      lastProgressCalcMs = now;
       int done = 0;
       for (var e : map.entrySet()) {
         BlockPos k = e.getKey();
         if (world.isChunkLoaded(k.getX() >> 4, k.getZ() >> 4) && isMatch(world.getBlockState(k), e.getValue())) done++;
       }
-      return (done * 100.0) / map.size();
+      cachedProgressPct = (done * 100.0) / map.size();
+      return cachedProgressPct;
     }
   }
 }
