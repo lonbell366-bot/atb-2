@@ -44,9 +44,8 @@ public final class SmartAtbClient implements ClientModInitializer {
       new KeyBinding("key.smartatb.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F10, CATEGORY)
     );
 
-    ClientTickEvents.START_CLIENT_TICK.register(AtbSpoofPipeline::onStartClientTick);
-
-    ClientTickEvents.END_CLIENT_TICK.register(client -> {
+    ClientTickEvents.START_CLIENT_TICK.register(client -> {
+      AtbSpoofPipeline.onStartClientTick(client);
       if (client == null || client.player == null || client.world == null) return;
 
       while (configKey.wasPressed()) {
