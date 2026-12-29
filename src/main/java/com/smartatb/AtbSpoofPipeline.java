@@ -4,8 +4,10 @@ import com.smartatb.AtbCore.HumanDelay;
 import com.smartatb.AtbLitematica.LayerPlanner;
 import com.smartatb.mixin.BlockItemInvoker;
 import net.minecraft.block.AbstractRailBlock;
+import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.TorchBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.network.PlayerListEntry;
@@ -38,7 +40,7 @@ public final class AtbSpoofPipeline {
 
   public record RotTarget(float yaw, float pitch) {}
   public enum ConfirmOutcome { NONE, CONFIRMED, REVERTED, MISMATCH }
-  private enum OrientationProfile { NONE, HORIZONTAL_4, FULL_6, ORIENTATION_12, ROTATION_16, GENERIC_FALLBACK }
+  private enum OrientationProfile { NONE, FACE_ONLY, HORIZONTAL_4, FULL_6, ORIENTATION_12, ROTATION_16, GENERIC_FALLBACK }
 
   private static final class PendingPlace {
     final ClientPlayerEntity player;
@@ -188,7 +190,10 @@ public final class AtbSpoofPipeline {
 
   public static boolean needsOrientation(BlockState state) { return classify(state) != OrientationProfile.NONE; }
 
-  public static boolean prefersLegitStandSpot(BlockState state) { return needsOrientation(state); }
+  public static boolean prefersLegitStandSpot(BlockState state) {
+    OrientationProfile p = classify(state);
+    return p != OrientationProfile.NONE && p != OrientationProfile.FACE_ONLY;
+  }
 
   public static boolean isHorizontalFull6(BlockState s) {
     if (s == null || !s.contains(Properties.FACING)) return false;
@@ -343,6 +348,9 @@ public final class AtbSpoofPipeline {
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit,
     BlockState expected, float yaw, float pitch, float margin
   ) {
+    if (classify(expected) == OrientationProfile.FACE_ONLY) {
+      return matchesOrientation(simulate(player, hand, stack, hit, yaw, pitch), expected);
+    }
     if (isHorizontalFull6(expected) && Math.abs(pitch) > 38.0f) return false;
     return isRobustMatch(player, hand, stack, hit, expected, yaw, pitch, Math.max(margin, 3.0f));
   }
@@ -350,6 +358,9 @@ public final class AtbSpoofPipeline {
   public static boolean isCurrentViewRobust(
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, BlockState expected, float margin
   ) {
+    if (classify(expected) == OrientationProfile.FACE_ONLY) {
+      return matchesOrientation(simulate(player, hand, stack, hit, player.getYaw(), player.getPitch()), expected);
+    }
     if (isHorizontalFull6(expected) && Math.abs(player.getPitch()) > 38.0f) return false;
     return isRobustMatch(player, hand, stack, hit, expected, player.getYaw(), player.getPitch(), Math.max(margin, 3.0f));
   }
@@ -358,6 +369,9 @@ public final class AtbSpoofPipeline {
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, BlockState expected, float margin
   ) {
     if (Float.isNaN(wireYaw) || Float.isNaN(wirePitch) || !isWireAimedAtFace(player, hit)) return false;
+    if (classify(expected) == OrientationProfile.FACE_ONLY) {
+      return matchesOrientation(simulate(player, hand, stack, hit, player.getYaw(), player.getPitch()), expected);
+    }
     if (isHorizontalFull6(expected) && (Math.abs(player.getPitch()) > 38.0f || Math.abs(wirePitch) > 38.0f)) return false;
     float m = Math.max(margin, 3.0f);
     return isRobustMatch(player, hand, stack, hit, expected, player.getYaw(), player.getPitch(), m)
@@ -369,8 +383,8 @@ public final class AtbSpoofPipeline {
   ) {
     float curYaw = player.getYaw(), curPitch = player.getPitch();
     OrientationProfile prof = classify(expected);
-    if (prof == OrientationProfile.NONE) {
-      return isRobustMatch(player, hand, stack, hit, expected, curYaw, curPitch, 1.5f)
+    if (prof == OrientationProfile.NONE || prof == OrientationProfile.FACE_ONLY) {
+      return matchesOrientation(simulate(player, hand, stack, hit, curYaw, curPitch), expected)
         ? new RotTarget(curYaw, curPitch) : null;
     }
     if (prof == OrientationProfile.FULL_6 && isHorizontalFull6(expected)) {
@@ -392,9 +406,12 @@ public final class AtbSpoofPipeline {
 
   private static OrientationProfile classify(BlockState s) {
     if (s == null) return OrientationProfile.NONE;
-    if (s.isOf(Blocks.REDSTONE_WALL_TORCH) || s.isOf(Blocks.WALL_TORCH)
-      || s.isOf(Blocks.SOUL_WALL_TORCH) || s.isOf(Blocks.LADDER)) {
-      return OrientationProfile.NONE;
+    Block b = s.getBlock();
+    if (b instanceof TorchBlock || s.isOf(Blocks.REDSTONE_WALL_TORCH) || s.isOf(Blocks.REDSTONE_TORCH)
+      || s.isOf(Blocks.WALL_TORCH) || s.isOf(Blocks.TORCH)
+      || s.isOf(Blocks.SOUL_WALL_TORCH) || s.isOf(Blocks.SOUL_TORCH)
+      || s.isOf(Blocks.LADDER) || s.isOf(Blocks.TRIPWIRE_HOOK)) {
+      return OrientationProfile.FACE_ONLY;
     }
     if (s.contains(Properties.ORIENTATION)) return OrientationProfile.ORIENTATION_12;
     if (s.contains(Properties.ROTATION)) return OrientationProfile.ROTATION_16;
@@ -410,7 +427,7 @@ public final class AtbSpoofPipeline {
     float nearP = MathHelper.clamp(curPitch, -25f, 25f);
     list.add(new RotTarget(curYaw, curPitch));
     switch (prof) {
-      case NONE -> {}
+      case NONE, FACE_ONLY -> {}
       case HORIZONTAL_4 -> { for (float y : CARDINAL_YAWS) { float ay = alignYawNear(curYaw, y); list.add(new RotTarget(ay, 0f)); list.add(new RotTarget(ay, nearP)); } }
       case FULL_6 -> {
         for (float y : CARDINAL_YAWS) { float ay = alignYawNear(curYaw, y); list.add(new RotTarget(ay, 0f)); list.add(new RotTarget(ay, nearP)); }
