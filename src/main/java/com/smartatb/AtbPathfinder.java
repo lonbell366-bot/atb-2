@@ -46,6 +46,26 @@ public final class AtbPathfinder {
     return best;
   }
 
+  public List<BlockPos> findPathToPos(ClientWorld world, ClientPlayerEntity player, BlockPos dest, int maxSteps) {
+    if (world == null || player == null || dest == null) return List.of();
+    long now = System.currentTimeMillis();
+    BlockPos start = resolveSafeStart(world, player);
+    Set<BlockPos> goals = new HashSet<>();
+    for (int dy = -1; dy <= 1; dy++) {
+      for (int dx = -1; dx <= 1; dx++) {
+        for (int dz = -1; dz <= 1; dz++) {
+          BlockPos cand = dest.add(dx, dy, dz);
+          if (cand.getSquaredDistance(dest) <= 1.5 && canStandBasic(world, cand)) goals.add(cand);
+        }
+      }
+    }
+    if (goals.isEmpty()) return List.of();
+    int minY = Math.min(start.getY(), dest.getY()) - 3;
+    List<BlockPos> dry = searchGoals(world, start, goals, minY, dest.getY() - 2, true, false, maxSteps, now);
+    if (!dry.isEmpty()) return dry;
+    return searchGoals(world, start, goals, minY, dest.getY() - 2, true, true, maxSteps, now);
+  }
+
   public List<BlockPos> findPathToPlace(ClientWorld w, ClientPlayerEntity p, BlockPos s, BlockPos t, BlockState e, boolean nb, boolean na, int y, boolean rl) {
     return findPathInternal(w, p, t, e, nb, na, y, rl, false);
   }
@@ -104,11 +124,20 @@ public final class AtbPathfinder {
   ) {
     int r = (int) Math.ceil(reach);
     double maxD2 = (reach + 0.65) * (reach + 0.65);
+    boolean preferWideAngle = !needsBreak && !needsAdjust && AtbSpoofPipeline.isHorizontalFull6(exp);
     List<BlockPos> cands = new ArrayList<>(64);
     for (int dy = 1; dy <= 2; dy++) collectRing(w, target, dy, r, maxD2, now, cands);
     for (int dy = 0; dy >= -1; dy--) collectRing(w, target, dy, r, maxD2, now, cands);
 
-    cands.sort(Comparator.comparingDouble(c -> (c.getY() >= target.getY() + 1 ? 0.0 : 100.0) + c.getSquaredDistance(start)));
+    cands.sort(Comparator.comparingDouble(c -> {
+      double penalty = (c.getY() >= target.getY() + 1 ? 0.0 : 100.0);
+      if (preferWideAngle && c.getY() >= target.getY() + 1) {
+        double h2 = Math.pow(c.getX() - target.getX(), 2) + Math.pow(c.getZ() - target.getZ(), 2);
+        if (h2 < 2.2) penalty += 18.0;
+      }
+      return penalty + c.getSquaredDistance(start);
+    }));
+
     int evals = 0;
     for (BlockPos cand : cands) {
       if (topDry.size() >= 10 && cand.getY() >= target.getY() + 1) continue;
