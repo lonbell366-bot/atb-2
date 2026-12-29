@@ -174,15 +174,6 @@ public final class AtbWorld {
         }
 
         if (planner.isAllFinished(c.world)) {
-          int prevMaxY = planner.getMaxY();
-          if (AtbLitematica.tryAdvanceSingleLayer(c, prevMaxY + 1) && syncFromLitematicaNow(c)) {
-            AtbDiagnostics.recordPlaced();
-            int newY = planner.getCurrentY();
-            status = "Tu len tang Y=" + newY + "...";
-            p.sendMessage(Text.literal("§a[SmartATB] Xong tang Y=" + prevMaxY + " -> Tu dong len tang Y=" + newY), false);
-            selectHoldUntilMs = now + 250L;
-            return;
-          }
           running = false;
           task = null; plan = null;
           state = State.IDLE;
@@ -210,6 +201,9 @@ public final class AtbWorld {
       if (task == null) { state = State.SELECT; return; }
       boolean wantLegit = wantsLegitStand(task);
       boolean loaded = c.world.isChunkLoaded(task.pos().getX() >> 4, task.pos().getZ() >> 4);
+      int destY = path.isEmpty() ? p.getBlockPos().getY() : path.get(path.size() - 1).getY();
+      boolean headingAbove = !task.needsBreak() && !task.needsAdjust() && destY > task.pos().getY();
+
       if (loaded) {
         BlockState act = c.world.getBlockState(task.pos());
         if (LayerPlanner.isMatch(act, task.expected())) { doneTask(); return; }
@@ -217,9 +211,10 @@ public final class AtbWorld {
         if (!task.needsBreak() && !task.needsAdjust() && (need == Items.AIR || !InvHelper.hasItemAnywhere(p.getInventory(), need))) {
           AtbMovement.stopMove(c, true); task = null; state = State.SELECT; return;
         }
-        boolean canStopEarly = wantLegit
+        boolean heightReached = !headingAbove || p.getBlockPos().getY() >= task.pos().getY() + 1;
+        boolean canStopEarly = heightReached && (wantLegit
           ? AtbMovement.isLegitNoSpoofNow(c, p, task, easyPlace)
-          : AtbMovement.canPlaceNow(c, p, task, easyPlace);
+          : AtbMovement.canPlaceNow(c, p, task, easyPlace));
         if (!p.isTouchingWater() && canStopEarly) {
           AtbMovement.releaseMoveKeys(c); enterAim(); return;
         }
@@ -245,17 +240,16 @@ public final class AtbWorld {
         return;
       }
 
-      if (now - moveChkMs > 850L) {
+      if (now - moveChkMs > 1050L) {
         double moved = Math.hypot(p.getX() - lastX, p.getZ() - lastZ);
         moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
-        if (moved < 0.22) {
+        if (moved < 0.20) {
           if (canStartEdgePeek(p, task.pos())) {
             AtbMovement.releaseMoveKeys(c);
             AtbMovement.setSneak(c, true);
             peekMs = now; state = State.EDGE_PEEK; return;
           }
           if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
-          AtbMovement.triggerCornerUnstuck();
           if (repath < 3) {
             repath++;
             path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), task.pos(), task.expected(), task.needsBreak(), task.needsAdjust(), planner.getCurrentY(), wantLegit);
@@ -547,13 +541,33 @@ public final class AtbWorld {
 
       boolean wantLegit = wantsLegitStand(t);
       boolean loaded = c.world.isChunkLoaded(t.pos().getX() >> 4, t.pos().getZ() >> 4);
+      boolean standingAbove = p.getBlockPos().getY() >= t.pos().getY() + 1;
       boolean canActHere = loaded && (wantLegit
         ? AtbMovement.isLegitNoSpoofNow(c, p, t, easyPlace)
         : AtbMovement.canPlaceNow(c, p, t, easyPlace));
 
-      if (canActHere) {
+      if (canActHere && (standingAbove || t.needsBreak() || t.needsAdjust())) {
         AtbMovement.releaseMoveKeys(c); enterAim(); return;
       }
+
+      if (loaded && !t.needsBreak() && !t.needsAdjust() && !standingAbove) {
+        List<BlockPos> climbPath = pathfinder.findPathAboveOnly(
+          c.world, p, p.getBlockPos(), t.pos(), t.expected(), false, false, planner.getCurrentY(), wantLegit
+        );
+        int climbIdx = AtbMovement.skipCurrentPosIndex(climbPath, p.getBlockPos());
+        if (!climbPath.isEmpty() && climbIdx < climbPath.size()) {
+          rotator.cancel();
+          if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
+          path = climbPath; pathIdx = climbIdx;
+          moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
+          state = State.WALKING;
+          return;
+        }
+        if (canActHere) {
+          AtbMovement.releaseMoveKeys(c); enterAim(); return;
+        }
+      }
+
       if (loaded && !t.needsBreak() && !t.needsAdjust() && canStartEdgePeek(p, t.pos())
         && p.getBlockPos().getSquaredDistance(t.pos()) <= 2.25) {
         AtbMovement.releaseMoveKeys(c);
@@ -562,6 +576,7 @@ public final class AtbWorld {
         state = State.EDGE_PEEK;
         return;
       }
+
       rotator.cancel();
       if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
       path = pathfinder.findPathToPlace(c.world, p, p.getBlockPos(), t.pos(), t.expected(), t.needsBreak(), t.needsAdjust(), planner.getCurrentY(), wantLegit);
