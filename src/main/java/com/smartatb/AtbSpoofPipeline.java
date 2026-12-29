@@ -127,10 +127,8 @@ public final class AtbSpoofPipeline {
   }
 
   public static void reset() {
-    pending = null;
-    replaying = false;
-    consecutiveRejections = 0;
-    cooldownUntilMs = 0L;
+    pending = null; replaying = false;
+    consecutiveRejections = 0; cooldownUntilMs = 0L;
     clearTracking();
   }
 
@@ -189,12 +187,12 @@ public final class AtbSpoofPipeline {
   }
 
   public static boolean needsOrientation(BlockState state) { return classify(state) != OrientationProfile.NONE; }
-  public static boolean prefersLegitStandSpot(BlockState state) { return AtbEasyPlace.isNoSpoofGate(state); }
+
+  public static boolean prefersLegitStandSpot(BlockState state) { return needsOrientation(state); }
 
   public static boolean isHorizontalFull6(BlockState s) {
     if (s == null || !s.contains(Properties.FACING)) return false;
-    Direction d = s.get(Properties.FACING);
-    return d.getAxis().isHorizontal();
+    return s.get(Properties.FACING).getAxis().isHorizontal();
   }
 
   public static void syncSlot(MinecraftClient client) {
@@ -251,21 +249,9 @@ public final class AtbSpoofPipeline {
       || !client.player.isAlive() || p.player != client.player) {
       pending = null; return;
     }
-
-    if (!p.spoofVerified) {
-      if (++p.waitTicks > 5) pending = null;
-      return;
-    }
-
-    if (!wasWireMatched(p.rot.yaw(), p.rot.pitch())) {
-      p.spoofVerified = false;
-      if (++p.waitTicks > 5) pending = null;
-      return;
-    }
-
-    if (!p.isFluid && p.targetPos != null && !client.world.getBlockState(p.targetPos).isReplaceable()) {
-      pending = null; return;
-    }
+    if (!p.spoofVerified) { if (++p.waitTicks > 5) pending = null; return; }
+    if (!wasWireMatched(p.rot.yaw(), p.rot.pitch())) { p.spoofVerified = false; if (++p.waitTicks > 5) pending = null; return; }
+    if (!p.isFluid && p.targetPos != null && !client.world.getBlockState(p.targetPos).isReplaceable()) { pending = null; return; }
 
     pending = null;
     ClientPlayerEntity player = client.player;
@@ -288,9 +274,7 @@ public final class AtbSpoofPipeline {
       }
 
       ActionResult res = client.interactionManager.interactBlock(player, p.hand, p.hit);
-      if (p.isFluid && !res.isAccepted()) {
-        res = client.interactionManager.interactItem(player, p.hand);
-      }
+      if (p.isFluid && !res.isAccepted()) res = client.interactionManager.interactItem(player, p.hand);
       if (res.isAccepted()) {
         player.swingHand(p.hand);
         cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 90L);
@@ -359,23 +343,23 @@ public final class AtbSpoofPipeline {
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit,
     BlockState expected, float yaw, float pitch, float margin
   ) {
-    return isRobustMatch(player, hand, stack, hit, expected, yaw, pitch, Math.max(margin, 2.5f));
+    if (isHorizontalFull6(expected) && Math.abs(pitch) > 38.0f) return false;
+    return isRobustMatch(player, hand, stack, hit, expected, yaw, pitch, Math.max(margin, 3.0f));
   }
 
   public static boolean isCurrentViewRobust(
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, BlockState expected, float margin
   ) {
-    return isRobustMatch(player, hand, stack, hit, expected, player.getYaw(), player.getPitch(), Math.max(margin, 2.5f));
+    if (isHorizontalFull6(expected) && Math.abs(player.getPitch()) > 38.0f) return false;
+    return isRobustMatch(player, hand, stack, hit, expected, player.getYaw(), player.getPitch(), Math.max(margin, 3.0f));
   }
 
   public static boolean isServerViewRobust(
     ClientPlayerEntity player, Hand hand, ItemStack stack, BlockHitResult hit, BlockState expected, float margin
   ) {
     if (Float.isNaN(wireYaw) || Float.isNaN(wirePitch) || !isWireAimedAtFace(player, hit)) return false;
+    if (isHorizontalFull6(expected) && (Math.abs(player.getPitch()) > 38.0f || Math.abs(wirePitch) > 38.0f)) return false;
     float m = Math.max(margin, 3.0f);
-    if (isHorizontalFull6(expected) && (Math.abs(player.getPitch()) > 36f || Math.abs(wirePitch) > 36f)) {
-      return false;
-    }
     return isRobustMatch(player, hand, stack, hit, expected, player.getYaw(), player.getPitch(), m)
       && isRobustMatch(player, hand, stack, hit, expected, wireYaw, wirePitch, m);
   }
@@ -392,9 +376,7 @@ public final class AtbSpoofPipeline {
     if (prof == OrientationProfile.FULL_6 && isHorizontalFull6(expected)) {
       for (float y : CARDINAL_YAWS) {
         float ay = alignYawNear(curYaw, y);
-        if (isRobustMatch(player, hand, stack, hit, expected, ay, 0.0f, 4.0f)) {
-          return new RotTarget(ay, 0.0f);
-        }
+        if (isRobustMatch(player, hand, stack, hit, expected, ay, 0.0f, 4.0f)) return new RotTarget(ay, 0.0f);
       }
     }
     for (RotTarget cand : generateCandidates(prof, curYaw, curPitch)) {
@@ -414,12 +396,8 @@ public final class AtbSpoofPipeline {
     if (s.contains(Properties.ROTATION)) return OrientationProfile.ROTATION_16;
     if (s.contains(Properties.FACING) || s.contains(Properties.VERTICAL_DIRECTION)) return OrientationProfile.FULL_6;
     if (s.contains(Properties.HORIZONTAL_FACING) || s.contains(Properties.HOPPER_FACING)) return OrientationProfile.HORIZONTAL_4;
-    for (Property<?> p : s.getProperties()) {
-      if ("axis".equals(p.getName()) || "shape".equals(p.getName())) return OrientationProfile.HORIZONTAL_4;
-    }
-    for (Property<?> p : s.getProperties()) {
-      if (ORIENTATION_PROPS.contains(p.getName())) return OrientationProfile.GENERIC_FALLBACK;
-    }
+    for (Property<?> p : s.getProperties()) if ("axis".equals(p.getName()) || "shape".equals(p.getName())) return OrientationProfile.HORIZONTAL_4;
+    for (Property<?> p : s.getProperties()) if (ORIENTATION_PROPS.contains(p.getName())) return OrientationProfile.GENERIC_FALLBACK;
     return OrientationProfile.NONE;
   }
 
@@ -427,44 +405,22 @@ public final class AtbSpoofPipeline {
     List<RotTarget> list = new ArrayList<>(40);
     float nearP = MathHelper.clamp(curPitch, -25f, 25f);
     list.add(new RotTarget(curYaw, curPitch));
-
     switch (prof) {
       case NONE -> {}
-      case HORIZONTAL_4 -> {
-        for (float y : CARDINAL_YAWS) {
-          float ay = alignYawNear(curYaw, y);
-          list.add(new RotTarget(ay, 0f)); list.add(new RotTarget(ay, nearP));
-        }
-      }
+      case HORIZONTAL_4 -> { for (float y : CARDINAL_YAWS) { float ay = alignYawNear(curYaw, y); list.add(new RotTarget(ay, 0f)); list.add(new RotTarget(ay, nearP)); } }
       case FULL_6 -> {
-        for (float y : CARDINAL_YAWS) {
-          float ay = alignYawNear(curYaw, y);
-          list.add(new RotTarget(ay, 0f)); list.add(new RotTarget(ay, nearP));
-        }
+        for (float y : CARDINAL_YAWS) { float ay = alignYawNear(curYaw, y); list.add(new RotTarget(ay, 0f)); list.add(new RotTarget(ay, nearP)); }
         list.add(new RotTarget(curYaw, -89f)); list.add(new RotTarget(curYaw, 89f));
         list.add(new RotTarget(curYaw, -65f)); list.add(new RotTarget(curYaw, 65f));
       }
-      case ORIENTATION_12 -> {
-        for (float y : CARDINAL_YAWS) {
-          float ay = alignYawNear(curYaw, y);
-          list.add(new RotTarget(ay, 0f)); list.add(new RotTarget(ay, -89f)); list.add(new RotTarget(ay, 89f));
-        }
-      }
-      case ROTATION_16 -> {
-        for (int i = 0; i < 16; i++) list.add(new RotTarget(alignYawNear(curYaw, MathHelper.wrapDegrees(i * 22.5f)), nearP));
-      }
+      case ORIENTATION_12 -> { for (float y : CARDINAL_YAWS) { float ay = alignYawNear(curYaw, y); list.add(new RotTarget(ay, 0f)); list.add(new RotTarget(ay, -89f)); list.add(new RotTarget(ay, 89f)); } }
+      case ROTATION_16 -> { for (int i = 0; i < 16; i++) list.add(new RotTarget(alignYawNear(curYaw, MathHelper.wrapDegrees(i * 22.5f)), nearP)); }
       case GENERIC_FALLBACK -> {
-        for (float y : CARDINAL_YAWS) {
-          float ay = alignYawNear(curYaw, y);
-          for (float p : FALLBACK_PITCHES) list.add(new RotTarget(ay, p));
-        }
+        for (float y : CARDINAL_YAWS) { float ay = alignYawNear(curYaw, y); for (float p : FALLBACK_PITCHES) list.add(new RotTarget(ay, p)); }
         for (int i = 0; i < 8; i++) list.add(new RotTarget(alignYawNear(curYaw, MathHelper.wrapDegrees(i * 45f)), 0f));
       }
     }
-
-    list.sort(Comparator.comparingDouble(c ->
-      Math.abs(MathHelper.wrapDegrees(c.yaw() - curYaw)) + Math.abs(c.pitch() - curPitch)
-    ));
+    list.sort(Comparator.comparingDouble(c -> Math.abs(MathHelper.wrapDegrees(c.yaw() - curYaw)) + Math.abs(c.pitch() - curPitch)));
     return list;
   }
 
