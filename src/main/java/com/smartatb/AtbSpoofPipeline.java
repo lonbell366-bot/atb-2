@@ -7,6 +7,8 @@ import net.minecraft.block.AbstractRailBlock;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.HopperBlock;
+import net.minecraft.block.PillarBlock;
 import net.minecraft.block.TorchBlock;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -105,7 +107,7 @@ public final class AtbSpoofPipeline {
 
   public static void recordGhostBackoff() {
     consecutiveRejections = Math.min(8, consecutiveRejections + 1);
-    long waitMs = Math.min(1400L, 220L + consecutiveRejections * 180L);
+    long waitMs = Math.min(1400L, 260L + consecutiveRejections * 200L);
     cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + waitMs);
   }
 
@@ -189,6 +191,7 @@ public final class AtbSpoofPipeline {
   }
 
   public static boolean needsOrientation(BlockState state) { return classify(state) != OrientationProfile.NONE; }
+  public static boolean isFaceOnly(BlockState state) { return classify(state) == OrientationProfile.FACE_ONLY; }
 
   public static boolean prefersLegitStandSpot(BlockState state) {
     OrientationProfile p = classify(state);
@@ -198,6 +201,14 @@ public final class AtbSpoofPipeline {
   public static boolean isHorizontalFull6(BlockState s) {
     if (s == null || !s.contains(Properties.FACING)) return false;
     return s.get(Properties.FACING).getAxis().isHorizontal();
+  }
+
+  public static String getPropValByName(BlockState s, String propName) {
+    if (s == null || propName == null) return null;
+    for (Property<?> p : s.getProperties()) {
+      if (propName.equals(p.getName())) return propVal(s, p);
+    }
+    return null;
   }
 
   public static void syncSlot(MinecraftClient client) {
@@ -282,7 +293,7 @@ public final class AtbSpoofPipeline {
       if (p.isFluid && !res.isAccepted()) res = client.interactionManager.interactItem(player, p.hand);
       if (res.isAccepted()) {
         player.swingHand(p.hand);
-        cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 90L);
+        cooldownUntilMs = Math.max(cooldownUntilMs, System.currentTimeMillis() + 110L);
       } else {
         recordGhostBackoff();
       }
@@ -407,28 +418,41 @@ public final class AtbSpoofPipeline {
   private static OrientationProfile classify(BlockState s) {
     if (s == null) return OrientationProfile.NONE;
     Block b = s.getBlock();
-    if (b instanceof TorchBlock || s.isOf(Blocks.REDSTONE_WALL_TORCH) || s.isOf(Blocks.REDSTONE_TORCH)
+    if ("wall".equals(getPropValByName(s, "face"))) {
+      return OrientationProfile.FACE_ONLY;
+    }
+    if (b instanceof HopperBlock || s.contains(Properties.HOPPER_FACING)
+      || b instanceof TorchBlock || b instanceof PillarBlock
+      || s.isOf(Blocks.REDSTONE_WALL_TORCH) || s.isOf(Blocks.REDSTONE_TORCH)
       || s.isOf(Blocks.WALL_TORCH) || s.isOf(Blocks.TORCH)
       || s.isOf(Blocks.SOUL_WALL_TORCH) || s.isOf(Blocks.SOUL_TORCH)
-      || s.isOf(Blocks.LADDER) || s.isOf(Blocks.TRIPWIRE_HOOK)) {
+      || s.isOf(Blocks.LADDER) || s.isOf(Blocks.TRIPWIRE_HOOK)
+      || s.isOf(Blocks.END_ROD) || s.isOf(Blocks.LIGHTNING_ROD)) {
       return OrientationProfile.FACE_ONLY;
     }
     if (s.contains(Properties.ORIENTATION)) return OrientationProfile.ORIENTATION_12;
     if (s.contains(Properties.ROTATION)) return OrientationProfile.ROTATION_16;
     if (s.contains(Properties.FACING) || s.contains(Properties.VERTICAL_DIRECTION)) return OrientationProfile.FULL_6;
-    if (s.contains(Properties.HORIZONTAL_FACING) || s.contains(Properties.HOPPER_FACING)) return OrientationProfile.HORIZONTAL_4;
+    if (s.contains(Properties.HORIZONTAL_FACING)) return OrientationProfile.HORIZONTAL_4;
     for (Property<?> p : s.getProperties()) if ("axis".equals(p.getName()) || "shape".equals(p.getName())) return OrientationProfile.HORIZONTAL_4;
     for (Property<?> p : s.getProperties()) if (ORIENTATION_PROPS.contains(p.getName())) return OrientationProfile.GENERIC_FALLBACK;
     return OrientationProfile.NONE;
   }
 
   private static List<RotTarget> generateCandidates(OrientationProfile prof, float curYaw, float curPitch) {
-    List<RotTarget> list = new ArrayList<>(40);
+    List<RotTarget> list = new ArrayList<>(44);
     float nearP = MathHelper.clamp(curPitch, -25f, 25f);
     list.add(new RotTarget(curYaw, curPitch));
     switch (prof) {
       case NONE, FACE_ONLY -> {}
-      case HORIZONTAL_4 -> { for (float y : CARDINAL_YAWS) { float ay = alignYawNear(curYaw, y); list.add(new RotTarget(ay, 0f)); list.add(new RotTarget(ay, nearP)); } }
+      case HORIZONTAL_4 -> {
+        for (float y : CARDINAL_YAWS) {
+          float ay = alignYawNear(curYaw, y);
+          list.add(new RotTarget(ay, curPitch));
+          list.add(new RotTarget(ay, nearP));
+          list.add(new RotTarget(ay, 0f));
+        }
+      }
       case FULL_6 -> {
         for (float y : CARDINAL_YAWS) { float ay = alignYawNear(curYaw, y); list.add(new RotTarget(ay, 0f)); list.add(new RotTarget(ay, nearP)); }
         list.add(new RotTarget(curYaw, -89f)); list.add(new RotTarget(curYaw, 89f));
