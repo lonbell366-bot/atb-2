@@ -40,6 +40,10 @@ public final class AtbMovement {
 
   private AtbMovement() {}
 
+  public static BlockPos standPos(ClientPlayerEntity p) {
+    return AtbPathfinder.standPos(p);
+  }
+
   public static boolean shouldGuardBreaking() { return guardBreaking; }
   public static boolean isBotAdjusting() { return botAdjusting; }
   public static void triggerCornerUnstuck() {}
@@ -217,7 +221,7 @@ public final class AtbMovement {
 
   public static int advancePathIndex(ClientPlayerEntity p, List<BlockPos> path, int idx) {
     MinecraftClient mc = MinecraftClient.getInstance();
-    int playerY = p.getBlockPos().getY();
+    int playerY = standPos(p).getY();
     boolean overhanging = (mc != null && keepSafeWalk(mc));
     while (idx < path.size()) {
       BlockPos cur = path.get(idx);
@@ -247,7 +251,7 @@ public final class AtbMovement {
     rotator.cancel(); releaseSideKeys(c);
 
     BlockPos node = path.get(pathIdx);
-    int playerY = p.getBlockPos().getY();
+    int playerY = standPos(p).getY();
     boolean goingUp = node.getY() > playerY, goingDown = node.getY() < playerY;
     boolean nextGoingDown = (pathIdx + 1 < path.size()) && path.get(pathIdx + 1).getY() < playerY;
     boolean inWater = p.isTouchingWater(), onIce = isStandingOnIce(c, p);
