@@ -126,7 +126,9 @@ public final class AtbWorld {
     }
 
     private boolean canStartEdgePeek(ClientPlayerEntity p, BlockPos pos) {
-      return p != null && pos != null && p.getBlockPos().getY() == pos.getY() + 1 && p.getBlockPos().getSquaredDistance(pos) <= 4.5;
+      if (p == null || pos == null) return false;
+      BlockPos sp = AtbMovement.standPos(p);
+      return sp.getY() == pos.getY() + 1 && sp.getSquaredDistance(pos) <= 4.5;
     }
 
     private boolean hasInvRoomFor(PlayerInventory inv, Item item) {
@@ -163,12 +165,13 @@ public final class AtbWorld {
 
     private void handleLooting(MinecraftClient c, ClientPlayerEntity p, long now) {
       if ((now - lootStartMs) > 5500L) { if (lootEntityId != -1) ignoredLoot.put(lootEntityId, now + 15_000L); finishLooting(c); return; }
+      BlockPos sp = AtbMovement.standPos(p);
       if (lootEntityId == -1) {
         ItemEntity best = findDroppedItem(c, p, now);
         if (best == null) { AtbMovement.releaseMoveKeys(c); if (now >= lootWaitUntilMs) finishLooting(c); return; }
         if (best.squaredDistanceTo(p) <= 1.35) { AtbMovement.releaseMoveKeys(c); if (now >= lootWaitUntilMs + 250L) finishLooting(c); return; }
         List<BlockPos> lp = pathfinder.findPathToPos(c.world, p, best.getBlockPos(), 2600);
-        int idx = AtbMovement.skipCurrentPosIndex(lp, p.getBlockPos());
+        int idx = AtbMovement.skipCurrentPosIndex(lp, sp);
         if (lp.isEmpty() || idx >= lp.size()) { ignoredLoot.put(best.getId(), now + 15_000L); if (now >= lootWaitUntilMs) finishLooting(c); return; }
         rotator.cancel(); if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
         path = lp; pathIdx = idx; lootEntityId = best.getId(); moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
@@ -184,7 +187,7 @@ public final class AtbWorld {
       pathIdx = AtbMovement.advancePathIndex(p, path, pathIdx);
       if (pathIdx >= path.size()) {
         List<BlockPos> lp = pathfinder.findPathToPos(c.world, p, it.getBlockPos(), 1800);
-        int idx = AtbMovement.skipCurrentPosIndex(lp, p.getBlockPos());
+        int idx = AtbMovement.skipCurrentPosIndex(lp, sp);
         if (lp.isEmpty() || idx >= lp.size()) { ignoredLoot.put(lootEntityId, now + 15_000L); finishLooting(c); return; }
         path = lp; pathIdx = idx;
       }
@@ -202,26 +205,27 @@ public final class AtbWorld {
         if (drop != null && drop.squaredDistanceTo(p) > 1.35) { beginLootAfterBreak(c, p, drop.getBlockPos(), recentLootItem, now); return; }
       }
       int y = planner.getCurrentY();
-      Item pMiss = planner.findPriorityMissingItem(c.world, p.getBlockPos(), p.getInventory(), orderRestock::isOnCooldown);
+      BlockPos sp = AtbMovement.standPos(p);
+      Item pMiss = planner.findPriorityMissingItem(c.world, sp, p.getInventory(), orderRestock::isOnCooldown);
       if (Config.get().autoOrderRestockEnabled && pMiss != null && !LayerPlanner.isBucketItem(pMiss) && OrderRestock.hasRoomFor(p.getInventory(), pMiss, false)) {
-        Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, p.getBlockPos(), p.getInventory(), orderRestock::isOnCooldown);
+        Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, sp, p.getInventory(), orderRestock::isOnCooldown);
         if (!m.isEmpty() && orderRestock.startRestockForLayer(p.getInventory(), m, false)) { AtbMovement.stopMove(c, true); status = "Lay /order: " + pMiss.getName().getString(); return; }
       }
       Optional<LayerPlanner.Task> next = planner.selectNext(c, p, easyPlace, orderRestock::isOnCooldown);
       if (next.isEmpty()) {
         AtbMovement.stopMove(c, true);
-        Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, p.getBlockPos(), p.getInventory(), orderRestock::isOnCooldown);
+        Map<Item, Integer> m = planner.computeMissingForCurrentLayer(c.world, sp, p.getInventory(), orderRestock::isOnCooldown);
         if (!m.isEmpty()) {
           if (Config.get().autoOrderRestockEnabled) {
             if (orderRestock.startRestockForLayer(p.getInventory(), m, true)) { status = "Thieu " + m.size() + " loai -> /order"; return; }
             if (sellBuckets.hasAnyEmptyBucket(p)) { sellBuckets.start(); status = "Tui day -> Ban xo rong lay o"; return; }
-            if (InvHelper.countEmptySlots(p.getInventory()) == 0) { AtbDiagnostics.warn("TUI_DAY", "Tui do da day 0 o trong!", p.getBlockPos()); status = "Tui day! Can trong >= 1 o"; selectHoldUntilMs = now + 1500L; return; }
+            if (InvHelper.countEmptySlots(p.getInventory()) == 0) { AtbDiagnostics.warn("TUI_DAY", "Tui do da day 0 o trong!", sp); status = "Tui day! Can trong >= 1 o"; selectHoldUntilMs = now + 1500L; return; }
           }
-          AtbDiagnostics.reportMissingMaterials(m, y, p.getBlockPos()); status = "Thieu vat lieu tang Y=" + y; selectHoldUntilMs = now + 1200L; return;
+          AtbDiagnostics.reportMissingMaterials(m, y, sp); status = "Thieu vat lieu tang Y=" + y; selectHoldUntilMs = now + 1200L; return;
         }
         if (planner.isAllFinished(c.world)) {
           running = false; task = null; plan = null; setState(State.IDLE); status = "Hoan thanh 100%!";
-          AtbDiagnostics.info("DONE_ALL", "Da xay xong 100% schematic!", p.getBlockPos());
+          AtbDiagnostics.info("DONE_ALL", "Da xay xong 100% schematic!", sp);
           p.sendMessage(Text.literal("§a[SmartATB] Da xay xong 100% schematic!"), false); return;
         }
         status = "Cho vat lieu / cooldown Y=" + planner.getCurrentY(); selectHoldUntilMs = now + 600L; return;
@@ -233,15 +237,16 @@ public final class AtbWorld {
 
     private void handleWalking(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (task == null) { setState(State.SELECT); return; }
+      BlockPos sp = AtbMovement.standPos(p);
       boolean wantLegit = wantsLegitStand(task), loaded = c.world.isChunkLoaded(task.pos().getX() >> 4, task.pos().getZ() >> 4);
-      int destY = path.isEmpty() ? p.getBlockPos().getY() : path.get(path.size() - 1).getY();
+      int destY = path.isEmpty() ? sp.getY() : path.get(path.size() - 1).getY();
       boolean headingAbove = !task.needsBreak() && !task.needsAdjust() && destY > task.pos().getY();
       if (loaded) {
         BlockState act = c.world.getBlockState(task.pos());
         if (LayerPlanner.isMatch(act, task.expected())) { doneTask(); return; }
         Item need = LayerPlanner.getRequiredItem(task.expected(), act);
         if (!task.needsBreak() && !task.needsAdjust() && (need == Items.AIR || !InvHelper.hasItemAnywhere(p.getInventory(), need))) { AtbMovement.stopMove(c, true); task = null; setState(State.SELECT); return; }
-        boolean hOk = !headingAbove || p.getBlockPos().getY() >= task.pos().getY() + 1;
+        boolean hOk = !headingAbove || sp.getY() >= task.pos().getY() + 1;
         boolean canStop = hOk && (headingLegit ? AtbMovement.isLegitNoSpoofNow(c, p, task, easyPlace) : AtbMovement.canPlaceNow(c, p, task, easyPlace));
         if (!p.isTouchingWater() && canStop) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
       }
@@ -254,7 +259,7 @@ public final class AtbWorld {
         if (repath < 2) {
           repath++; BlockPos safePos = AtbPathfinder.resolveSafeStart(c.world, p); pathfinder.markTempBlocked(safePos, 3500L);
           path = pathfinder.findPathToPlace(c.world, p, safePos, task.pos(), task.expected(), task.needsBreak(), task.needsAdjust(), planner.getCurrentY(), headingLegit);
-          pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
+          pathIdx = AtbMovement.skipCurrentPosIndex(path, sp);
           if (path.isEmpty() || pathIdx >= path.size()) { if (loaded && AtbMovement.canPlaceNow(c, p, task, easyPlace)) { enterAim(); return; } failTask(task.pos()); }
         } else {
           if (loaded && AtbMovement.canPlaceNow(c, p, task, easyPlace)) { enterAim(); return; }
@@ -271,7 +276,7 @@ public final class AtbWorld {
           if (repath < 2) {
             repath++;
             path = pathfinder.findPathToPlace(c.world, p, AtbPathfinder.resolveSafeStart(c.world, p), task.pos(), task.expected(), task.needsBreak(), task.needsAdjust(), planner.getCurrentY(), wantLegit && headingLegit);
-            pathIdx = AtbMovement.skipCurrentPosIndex(path, p.getBlockPos());
+            pathIdx = AtbMovement.skipCurrentPosIndex(path, sp);
             if (!path.isEmpty() && pathIdx < path.size()) return;
           }
           AtbDiagnostics.error("KET_DI_CHUYEN", "Bi ket khi di toi " + bName(task), task.pos());
@@ -439,36 +444,37 @@ public final class AtbWorld {
         : (t.needsAdjust() ? "Chinh tick -> " : (LayerPlanner.needsWaterBucketAction(cur, t.expected()) ? "Do nuoc -> " : (LayerPlanner.needsDryBucketAction(cur, t.expected()) ? "Muc nuoc -> " : "")));
       status = "Y=" + planner.getCurrentY() + " (" + rem + ") | " + tag + bName(t);
 
+      BlockPos sp = AtbMovement.standPos(p);
       boolean wantLegit = wantsLegitStand(t), strictGate = !t.needsBreak() && !t.needsAdjust() && AtbEasyPlace.isNoSpoofGate(t.expected());
-      boolean loaded = c.world.isChunkLoaded(t.pos().getX() >> 4, t.pos().getZ() >> 4), above = p.getBlockPos().getY() >= t.pos().getY() + 1;
+      boolean loaded = c.world.isChunkLoaded(t.pos().getX() >> 4, t.pos().getZ() >> 4), above = sp.getY() >= t.pos().getY() + 1;
       boolean canLegit = loaded && AtbMovement.isLegitNoSpoofNow(c, p, t, easyPlace), canAny = loaded && AtbMovement.canPlaceNow(c, p, t, easyPlace);
 
       if (((t.needsBreak() || t.needsAdjust()) && canAny) || (canLegit && above)) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
       BlockPos safe = AtbPathfinder.resolveSafeStart(c.world, p);
-      if (loaded && !t.needsBreak() && !t.needsAdjust() && !wantLegit && canStartEdgePeek(p, t.pos()) && p.getBlockPos().getSquaredDistance(t.pos()) <= 2.5) {
+      if (loaded && !t.needsBreak() && !t.needsAdjust() && !wantLegit && canStartEdgePeek(p, t.pos()) && sp.getSquaredDistance(t.pos()) <= 2.5) {
         AtbMovement.releaseMoveKeys(c); AtbMovement.setSneak(c, true); peekMs = now; setState(State.EDGE_PEEK); return;
       }
       if (loaded && wantLegit) {
         if (canLegit) {
           List<BlockPos> topL = pathfinder.findPathAboveOnly(c.world, p, safe, t.pos(), t.expected(), false, false, planner.getCurrentY(), true);
-          int tIdx = AtbMovement.skipCurrentPosIndex(topL, p.getBlockPos());
+          int tIdx = AtbMovement.skipCurrentPosIndex(topL, sp);
           if (!topL.isEmpty() && tIdx < topL.size()) { startWalk(c, p, topL, tIdx, true, now); return; }
           AtbMovement.releaseMoveKeys(c); enterAim(); return;
         }
         List<BlockPos> lp = pathfinder.findPathToPlace(c.world, p, safe, t.pos(), t.expected(), false, false, planner.getCurrentY(), true);
-        int lIdx = AtbMovement.skipCurrentPosIndex(lp, p.getBlockPos());
+        int lIdx = AtbMovement.skipCurrentPosIndex(lp, sp);
         if (!lp.isEmpty() && lIdx < lp.size()) { startWalk(c, p, lp, lIdx, true, now); return; }
         if (canStartEdgePeek(p, t.pos())) { headingLegit = true; AtbMovement.releaseMoveKeys(c); AtbMovement.setSneak(c, true); peekMs = now; setState(State.EDGE_PEEK); return; }
         if (!strictGate && canAny) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
       }
       if (loaded && !t.needsBreak() && !t.needsAdjust() && !wantLegit && !above) {
         List<BlockPos> cp = pathfinder.findPathAboveOnly(c.world, p, safe, t.pos(), t.expected(), false, false, planner.getCurrentY(), false);
-        int cIdx = AtbMovement.skipCurrentPosIndex(cp, p.getBlockPos());
+        int cIdx = AtbMovement.skipCurrentPosIndex(cp, sp);
         if (!cp.isEmpty() && cIdx < cp.size()) { startWalk(c, p, cp, cIdx, false, now); return; }
         if (canAny) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
       }
       List<BlockPos> fp = pathfinder.findPathToPlace(c.world, p, safe, t.pos(), t.expected(), t.needsBreak(), t.needsAdjust(), planner.getCurrentY(), strictGate);
-      int fIdx = AtbMovement.skipCurrentPosIndex(fp, p.getBlockPos());
+      int fIdx = AtbMovement.skipCurrentPosIndex(fp, sp);
       if (fp.isEmpty() || fIdx >= fp.size()) {
         if (loaded && !strictGate && canAny) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
         if (canStartEdgePeek(p, t.pos())) { AtbMovement.releaseMoveKeys(c); AtbMovement.setSneak(c, true); peekMs = now; setState(State.EDGE_PEEK); return; }
