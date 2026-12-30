@@ -207,7 +207,6 @@ public final class AtbLitematica {
       lastDonePos = pos; lastDoneState = state;
       if (!map.isEmpty()) cachedProgressPct = Math.min(100.0, cachedProgressPct + (100.0 / map.size()));
     }
-
     private List<BlockPos> layerList(int y) { PosList l = layers.get(y); return l != null ? l : List.of(); }
     private static long packXZ(int x, int z) { return (((long) x) << 32) | (z & 0xffffffffL); }
     public static boolean isBucketItem(Item item) { return item == Items.LAVA_BUCKET || item == Items.BUCKET; }
@@ -280,9 +279,13 @@ public final class AtbLitematica {
       if (!AtbSpoofPipeline.matchesOrientation(actual, expected)) return false;
       if (expected.contains(Properties.DELAY) && actual.contains(Properties.DELAY)
         && !actual.get(Properties.DELAY).equals(expected.get(Properties.DELAY))) return true;
-      return expected.contains(Properties.COMPARATOR_MODE) && actual.contains(Properties.COMPARATOR_MODE)
-        && actual.get(Properties.COMPARATOR_MODE) != expected.get(Properties.COMPARATOR_MODE);
+      if (expected.contains(Properties.COMPARATOR_MODE) && actual.contains(Properties.COMPARATOR_MODE)
+        && actual.get(Properties.COMPARATOR_MODE) != expected.get(Properties.COMPARATOR_MODE)) return true;
+      return expected.getBlock() instanceof LeverBlock
+        && expected.contains(Properties.POWERED) && actual.contains(Properties.POWERED)
+        && actual.get(Properties.POWERED) != expected.get(Properties.POWERED);
     }
+
     public Item findPriorityMissingItem(ClientWorld world, BlockPos playerPos, PlayerInventory inv, Predicate<Item> onCooldown) {
       int activePrio = 99;
       for (BlockPos pos : layerList(currentY)) {
@@ -371,7 +374,6 @@ public final class AtbLitematica {
       }
       return score;
     }
-
     public Optional<Task> selectNext(MinecraftClient client, ClientPlayerEntity player, AtbEasyPlace easyPlace) {
       return selectNext(client, player, easyPlace, null);
     }
@@ -483,22 +485,34 @@ public final class AtbLitematica {
       return false;
     }
 
+    private boolean isSolidBlock(ClientWorld w, BlockPos p) {
+      BlockState s = w.getBlockState(p);
+      return !s.isAir() && !s.isReplaceable() && !s.getCollisionShape(w, p).isEmpty();
+    }
+
     private boolean hasSupportForExpected(ClientWorld w, BlockPos p, BlockState exp) {
+      String face = AtbSpoofPipeline.getPropValByName(exp, "face");
+      if ("floor".equals(face)) return isSolidBlock(w, p.down());
+      if ("ceiling".equals(face)) return isSolidBlock(w, p.up());
+      if ("wall".equals(face) && exp.contains(Properties.HORIZONTAL_FACING)) {
+        return isSolidBlock(w, p.offset(exp.get(Properties.HORIZONTAL_FACING).getOpposite()));
+      }
+      if ((exp.isOf(Blocks.REDSTONE_WALL_TORCH) || exp.isOf(Blocks.WALL_TORCH) || exp.isOf(Blocks.SOUL_WALL_TORCH)
+        || exp.isOf(Blocks.LADDER) || exp.isOf(Blocks.TRIPWIRE_HOOK)) && exp.contains(Properties.HORIZONTAL_FACING)) {
+        return isSolidBlock(w, p.offset(exp.get(Properties.HORIZONTAL_FACING).getOpposite()));
+      }
       Block b = exp.getBlock();
       if (b instanceof RedstoneWireBlock || b instanceof RepeaterBlock || b instanceof ComparatorBlock
         || b instanceof AbstractRailBlock || b instanceof CarpetBlock || b instanceof SugarCaneBlock
-        || b instanceof AbstractPressurePlateBlock || b instanceof SnowBlock) {
-        BlockState s = w.getBlockState(p.down());
-        return !s.isAir() && !s.isReplaceable() && !s.getCollisionShape(w, p.down()).isEmpty();
+        || b instanceof AbstractPressurePlateBlock || b instanceof SnowBlock
+        || exp.isOf(Blocks.REDSTONE_TORCH) || exp.isOf(Blocks.TORCH) || exp.isOf(Blocks.SOUL_TORCH)) {
+        return isSolidBlock(w, p.down());
       }
       return hasAnySupportNeighbor(w, p);
     }
 
     private boolean hasAnySupportNeighbor(ClientWorld w, BlockPos p) {
-      for (Direction d : Direction.values()) {
-        BlockPos np = p.offset(d); BlockState s = w.getBlockState(np);
-        if (!s.isAir() && !s.isReplaceable() && !s.getCollisionShape(w, np).isEmpty()) return true;
-      }
+      for (Direction d : Direction.values()) if (isSolidBlock(w, p.offset(d))) return true;
       return false;
     }
 
@@ -525,7 +539,8 @@ public final class AtbLitematica {
       if (!AtbSpoofPipeline.matchesOrientation(a, e)) return false;
       if (e.contains(Properties.WATERLOGGED) && a.contains(Properties.WATERLOGGED) && a.get(Properties.WATERLOGGED) != e.get(Properties.WATERLOGGED)) return false;
       if (e.contains(Properties.DELAY) && a.contains(Properties.DELAY) && !a.get(Properties.DELAY).equals(e.get(Properties.DELAY))) return false;
-      return !(e.contains(Properties.COMPARATOR_MODE) && a.contains(Properties.COMPARATOR_MODE) && a.get(Properties.COMPARATOR_MODE) != e.get(Properties.COMPARATOR_MODE));
+      if (e.contains(Properties.COMPARATOR_MODE) && a.contains(Properties.COMPARATOR_MODE) && a.get(Properties.COMPARATOR_MODE) != e.get(Properties.COMPARATOR_MODE)) return false;
+      return !(e.getBlock() instanceof LeverBlock && e.contains(Properties.POWERED) && a.contains(Properties.POWERED) && a.get(Properties.POWERED) != e.get(Properties.POWERED));
     }
 
     public double getProgressPercent(ClientWorld world) {
