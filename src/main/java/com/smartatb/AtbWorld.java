@@ -7,6 +7,7 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.*;
@@ -125,10 +126,14 @@ public final class AtbWorld {
       return t != null && !t.needsBreak() && !t.needsAdjust() && (AtbEasyPlace.isNoSpoofGate(t.expected()) || AtbSpoofPipeline.prefersLegitStandSpot(t.expected()));
     }
 
-    private boolean canStartEdgePeek(ClientPlayerEntity p, BlockPos pos) {
-      if (p == null || pos == null) return false;
-      BlockPos sp = AtbMovement.standPos(p);
-      return sp.getY() == pos.getY() + 1 && sp.getSquaredDistance(pos) <= 4.5;
+    // Chi cho phep EDGE_PEEK khi dang dung TREN DUNG CUC DO THAT (Hopper/Duoc tuong/Can gat tuong), tranh ket xoay 5s!
+    private boolean canStartEdgePeek(ClientWorld w, ClientPlayerEntity p, LayerPlanner.Task t) {
+      if (w == null || p == null || t == null || t.needsBreak() || t.needsAdjust()) return false;
+      BlockPos safe = AtbPathfinder.resolveSafeStart(w, p);
+      if (safe.getY() != t.pos().getY() + 1) return false;
+      Direction exactSup = AtbPathfinder.getExactHorizontalSupport(t.expected());
+      if (exactSup != null) return safe.equals(t.pos().offset(exactSup).up());
+      return safe.getSquaredDistance(t.pos()) <= 2.5;
     }
 
     private boolean hasInvRoomFor(PlayerInventory inv, Item item) {
@@ -161,41 +166,6 @@ public final class AtbWorld {
 
     private void finishLooting(MinecraftClient c) {
       AtbMovement.releaseMoveKeys(c); lootEntityId = -1; recentLootItem = Items.AIR; brokenTrackItem = Items.AIR; lootOriginPos = null; setState(State.SELECT);
-    }
-
-    private void handleLooting(MinecraftClient c, ClientPlayerEntity p, long now) {
-      if ((now - lootStartMs) > 5500L) { if (lootEntityId != -1) ignoredLoot.put(lootEntityId, now + 15_000L); finishLooting(c); return; }
-      BlockPos sp = AtbMovement.standPos(p);
-      if (lootEntityId == -1) {
-        ItemEntity best = findDroppedItem(c, p, now);
-        if (best == null) { AtbMovement.releaseMoveKeys(c); if (now >= lootWaitUntilMs) finishLooting(c); return; }
-        if (best.squaredDistanceTo(p) <= 1.35) { AtbMovement.releaseMoveKeys(c); if (now >= lootWaitUntilMs + 250L) finishLooting(c); return; }
-        List<BlockPos> lp = pathfinder.findPathToPos(c.world, p, best.getBlockPos(), 2600);
-        int idx = AtbMovement.skipCurrentPosIndex(lp, sp);
-        if (lp.isEmpty() || idx >= lp.size()) { ignoredLoot.put(best.getId(), now + 15_000L); if (now >= lootWaitUntilMs) finishLooting(c); return; }
-        rotator.cancel(); if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
-        path = lp; pathIdx = idx; lootEntityId = best.getId(); moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
-        status = "Di lum: " + best.getStack().getItem().getName().getString();
-      }
-      var ent = c.world.getEntityById(lootEntityId);
-      if (!(ent instanceof ItemEntity it) || !it.isAlive() || it.isRemoved()) {
-        lootEntityId = -1;
-        if (findDroppedItem(c, p, now) == null) { finishLooting(c); return; }
-        lootWaitUntilMs = now + 150L; return;
-      }
-      if (it.squaredDistanceTo(p) <= 1.25) { AtbMovement.releaseMoveKeys(c); return; }
-      pathIdx = AtbMovement.advancePathIndex(p, path, pathIdx);
-      if (pathIdx >= path.size()) {
-        List<BlockPos> lp = pathfinder.findPathToPos(c.world, p, it.getBlockPos(), 1800);
-        int idx = AtbMovement.skipCurrentPosIndex(lp, sp);
-        if (lp.isEmpty() || idx >= lp.size()) { ignoredLoot.put(lootEntityId, now + 15_000L); finishLooting(c); return; }
-        path = lp; pathIdx = idx;
-      }
-      if (now - moveChkMs > 800L) {
-        double moved = Math.hypot(p.getX() - lastX, p.getZ() - lastZ); moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
-        if (moved < 0.16) { ignoredLoot.put(lootEntityId, now + 15_000L); finishLooting(c); return; }
-      }
-      AtbMovement.followPathNode(c, path, pathIdx, rotator);
     }
 
     private void handleSelect(MinecraftClient c, ClientPlayerEntity p, long now) {
@@ -255,7 +225,7 @@ public final class AtbWorld {
         AtbMovement.releaseMoveKeys(c);
         boolean readyEnd = loaded && (headingLegit ? AtbMovement.isLegitNoSpoofNow(c, p, task, easyPlace) : AtbMovement.canPlaceNow(c, p, task, easyPlace));
         if (readyEnd) { enterAim(); return; }
-        if (loaded && !task.needsBreak() && !task.needsAdjust() && canStartEdgePeek(p, task.pos()) && peekRetry < 2) { peekRetry++; AtbMovement.setSneak(c, true); peekMs = now; setState(State.EDGE_PEEK); return; }
+        if (loaded && canStartEdgePeek(c.world, p, task) && peekRetry < 2) { peekRetry++; AtbMovement.setSneak(c, true); peekMs = now; setState(State.EDGE_PEEK); return; }
         if (repath < 2) {
           repath++; BlockPos safePos = AtbPathfinder.resolveSafeStart(c.world, p); pathfinder.markTempBlocked(safePos, 3500L);
           path = pathfinder.findPathToPlace(c.world, p, safePos, task.pos(), task.expected(), task.needsBreak(), task.needsAdjust(), planner.getCurrentY(), headingLegit);
@@ -270,7 +240,7 @@ public final class AtbWorld {
       if (now - moveChkMs > 750L) {
         double moved = Math.hypot(p.getX() - lastX, p.getZ() - lastZ); moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
         if (moved < 0.18) {
-          if (canStartEdgePeek(p, task.pos()) && peekRetry < 2) { peekRetry++; AtbMovement.releaseMoveKeys(c); AtbMovement.setSneak(c, true); peekMs = now; setState(State.EDGE_PEEK); return; }
+          if (canStartEdgePeek(c.world, p, task) && peekRetry < 2) { peekRetry++; AtbMovement.releaseMoveKeys(c); AtbMovement.setSneak(c, true); peekMs = now; setState(State.EDGE_PEEK); return; }
           if (pathIdx < path.size()) pathfinder.markTempBlocked(path.get(pathIdx), 4500L);
           if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
           if (repath < 2) {
@@ -285,11 +255,46 @@ public final class AtbWorld {
       }
       AtbMovement.followPathNode(c, path, pathIdx, rotator);
     }
+    private void handleLooting(MinecraftClient c, ClientPlayerEntity p, long now) {
+      if ((now - lootStartMs) > 5500L) { if (lootEntityId != -1) ignoredLoot.put(lootEntityId, now + 15_000L); finishLooting(c); return; }
+      BlockPos sp = AtbMovement.standPos(p);
+      if (lootEntityId == -1) {
+        ItemEntity best = findDroppedItem(c, p, now);
+        if (best == null) { AtbMovement.releaseMoveKeys(c); if (now >= lootWaitUntilMs) finishLooting(c); return; }
+        if (best.squaredDistanceTo(p) <= 1.35) { AtbMovement.releaseMoveKeys(c); if (now >= lootWaitUntilMs + 250L) finishLooting(c); return; }
+        List<BlockPos> lp = pathfinder.findPathToPos(c.world, p, best.getBlockPos(), 2600);
+        int idx = AtbMovement.skipCurrentPosIndex(lp, sp);
+        if (lp.isEmpty() || idx >= lp.size()) { ignoredLoot.put(best.getId(), now + 15_000L); if (now >= lootWaitUntilMs) finishLooting(c); return; }
+        rotator.cancel(); if (!AtbMovement.keepSafeWalk(c)) AtbMovement.setSneak(c, false);
+        path = lp; pathIdx = idx; lootEntityId = best.getId(); moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
+        status = "Di lum: " + best.getStack().getItem().getName().getString();
+      }
+      var ent = c.world.getEntityById(lootEntityId);
+      if (!(ent instanceof ItemEntity it) || !it.isAlive() || it.isRemoved()) {
+        lootEntityId = -1;
+        if (findDroppedItem(c, p, now) == null) { finishLooting(c); return; }
+        lootWaitUntilMs = now + 150L; return;
+      }
+      if (it.squaredDistanceTo(p) <= 1.25) { AtbMovement.releaseMoveKeys(c); return; }
+      pathIdx = AtbMovement.advancePathIndex(p, path, pathIdx);
+      if (pathIdx >= path.size()) {
+        List<BlockPos> lp = pathfinder.findPathToPos(c.world, p, it.getBlockPos(), 1800);
+        int idx = AtbMovement.skipCurrentPosIndex(lp, sp);
+        if (lp.isEmpty() || idx >= lp.size()) { ignoredLoot.put(lootEntityId, now + 15_000L); finishLooting(c); return; }
+        path = lp; pathIdx = idx;
+      }
+      if (now - moveChkMs > 800L) {
+        double moved = Math.hypot(p.getX() - lastX, p.getZ() - lastZ); moveChkMs = now; lastX = p.getX(); lastZ = p.getZ();
+        if (moved < 0.16) { ignoredLoot.put(lootEntityId, now + 15_000L); finishLooting(c); return; }
+      }
+      AtbMovement.followPathNode(c, path, pathIdx, rotator);
+    }
+
     private void handleEdgePeek(MinecraftClient c, ClientPlayerEntity p, long now) {
       if (task == null) { setState(State.SELECT); return; }
       AtbMovement.setSneak(c, true);
       if (headingLegit ? AtbMovement.isLegitNoSpoofNow(c, p, task, easyPlace) : AtbMovement.canPlaceNow(c, p, task, easyPlace)) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
-      if (now - peekMs > 2000L) { AtbMovement.releaseMoveKeys(c); AtbDiagnostics.warn("KHONG_MAT_TUA", "Khong thay mat tua cho " + bName(task), task.pos()); failTask(task.pos()); return; }
+      if (!canStartEdgePeek(c.world, p, task) || now - peekMs > 1800L) { AtbMovement.releaseMoveKeys(c); AtbDiagnostics.warn("KHONG_MAT_TUA", "Khong thay mat tua cho " + bName(task), task.pos()); failTask(task.pos()); return; }
       AtbMovement.sneakEdgePeek(c, task.pos(), rotator);
     }
 
@@ -322,7 +327,7 @@ public final class AtbWorld {
       }
       Optional<AtbEasyPlace.PlacementPlan> solved = easyPlace.solvePlacement(c.world, p, task.pos(), task.expected(), reach);
       if (solved.isEmpty()) {
-        if (canStartEdgePeek(p, task.pos()) && peekRetry < 2) { peekRetry++; AtbMovement.setSneak(c, true); peekMs = now; setState(State.EDGE_PEEK); return; }
+        if (canStartEdgePeek(c.world, p, task) && peekRetry < 2) { peekRetry++; AtbMovement.setSneak(c, true); peekMs = now; setState(State.EDGE_PEEK); return; }
         AtbDiagnostics.warn("KHONG_MAT_TUA", "Khong thay mat tua cho " + bName(task), task.pos()); failTask(task.pos()); return;
       }
       Item need = LayerPlanner.getRequiredItem(task.expected(), act);
@@ -451,7 +456,7 @@ public final class AtbWorld {
 
       if (((t.needsBreak() || t.needsAdjust()) && canAny) || (canLegit && above)) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
       BlockPos safe = AtbPathfinder.resolveSafeStart(c.world, p);
-      if (loaded && !t.needsBreak() && !t.needsAdjust() && !wantLegit && canStartEdgePeek(p, t.pos()) && sp.getSquaredDistance(t.pos()) <= 2.5) {
+      if (loaded && !wantLegit && canStartEdgePeek(c.world, p, t)) {
         AtbMovement.releaseMoveKeys(c); AtbMovement.setSneak(c, true); peekMs = now; setState(State.EDGE_PEEK); return;
       }
       if (loaded && wantLegit) {
@@ -464,7 +469,7 @@ public final class AtbWorld {
         List<BlockPos> lp = pathfinder.findPathToPlace(c.world, p, safe, t.pos(), t.expected(), false, false, planner.getCurrentY(), true);
         int lIdx = AtbMovement.skipCurrentPosIndex(lp, sp);
         if (!lp.isEmpty() && lIdx < lp.size()) { startWalk(c, p, lp, lIdx, true, now); return; }
-        if (canStartEdgePeek(p, t.pos())) { headingLegit = true; AtbMovement.releaseMoveKeys(c); AtbMovement.setSneak(c, true); peekMs = now; setState(State.EDGE_PEEK); return; }
+        if (canStartEdgePeek(c.world, p, t)) { headingLegit = true; AtbMovement.releaseMoveKeys(c); AtbMovement.setSneak(c, true); peekMs = now; setState(State.EDGE_PEEK); return; }
         if (!strictGate && canAny) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
       }
       if (loaded && !t.needsBreak() && !t.needsAdjust() && !wantLegit && !above) {
@@ -477,7 +482,7 @@ public final class AtbWorld {
       int fIdx = AtbMovement.skipCurrentPosIndex(fp, sp);
       if (fp.isEmpty() || fIdx >= fp.size()) {
         if (loaded && !strictGate && canAny) { AtbMovement.releaseMoveKeys(c); enterAim(); return; }
-        if (canStartEdgePeek(p, t.pos())) { AtbMovement.releaseMoveKeys(c); AtbMovement.setSneak(c, true); peekMs = now; setState(State.EDGE_PEEK); return; }
+        if (canStartEdgePeek(c.world, p, t)) { AtbMovement.releaseMoveKeys(c); AtbMovement.setSneak(c, true); peekMs = now; setState(State.EDGE_PEEK); return; }
         AtbDiagnostics.warn("KHONG_DUONG", "Khong tim duoc cho dung dat: " + bName(t), t.pos());
         planner.defer(t.pos(), 8000L); selectHoldUntilMs = now + 120L; task = null; setState(State.SELECT);
       } else startWalk(c, p, fp, fIdx, false, now);
